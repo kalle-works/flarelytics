@@ -492,7 +492,7 @@ import { isValidFilterValue, isValidEventName } from '../lib/filters';
 import { createLoadGuard } from '../lib/load-guard';
 import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
-import { parseUrlState, withUrlState } from '../lib/url-state';
+import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
 // of this module's top-level code runs, so there is no race between the
@@ -514,6 +514,7 @@ var drilldownGuard = createLoadGuard();
 // period-over-period badge needs: the two whole-day windows (2N days) plus the
 // partial day the query starts in. Analytics Engine keeps about 90 days, so
 // the 90d view has nothing to compare against and shows no badge.
+var LOOP_PERIODS = ['7d', '14d', '30d'];
 var PERIOD_DAYS = { '7d': 7, '30d': 30, '90d': 90 };
 var COMPARE_PERIOD = { '7d': '30d', '30d': '90d' };
 
@@ -532,7 +533,8 @@ function updateUrlState() {
   var qs = withUrlState(location.search, { site: site, period: period });
   history.replaceState(null, '', location.pathname + qs);
   var loopLink = $('loop-link');
-  if (loopLink) loopLink.href = '/loop/' + qs;
+  // The loop view offers different periods; link to the closest one.
+  if (loopLink) loopLink.href = '/loop/' + withUrlState(qs, { site: site, period: nearestPeriod(period, LOOP_PERIODS) });
 }
 
 // A status line that is either an error, neutral info, or hidden. Resets the

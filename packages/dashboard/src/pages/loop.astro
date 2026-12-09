@@ -112,7 +112,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   import { numOrDash, fmtPercent, fmtScore, daysAgo } from '../lib/format';
   import { fetchJson, buildQueryUrl, AuthError } from '../lib/api';
   import { createDisclosure } from '../lib/disclosure';
-  import { parseUrlState, withUrlState } from '../lib/url-state';
+  import { parseUrlState, withUrlState, nearestPeriod, VALID_PERIODS } from '../lib/url-state';
   import { resolveWorkerOrigin } from '../lib/worker-origin';
 
   function $(id) { return document.getElementById(id); }
@@ -152,8 +152,10 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   function syncUrl() {
     var qs = withUrlState(location.search, { site: sites[current].site, period: period });
     history.replaceState(null, '', location.pathname + qs);
-    $('dashboard-link').href = '/' + qs;
-    $('home-link').href = '/' + qs;
+    // The main dashboard offers different periods; link to the closest one.
+    var dashboardQs = withUrlState(qs, { site: sites[current].site, period: nearestPeriod(period, VALID_PERIODS) });
+    $('dashboard-link').href = '/' + dashboardQs;
+    $('home-link').href = '/' + dashboardQs;
   }
 
   function renderSwitcher() {
@@ -278,7 +280,6 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
       })
       .catch(function(err) {
         if (ctrl !== inflight) return;
-        if (err && err.name === 'AbortError') return;
         showError(errorMessage(err));
       });
   }
