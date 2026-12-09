@@ -20,7 +20,7 @@ import {
   maybeRefreshSession, storeRefreshToken, deleteRefreshToken,
 } from './session-refresh';
 import { activeOrgId, isSameOrigin } from './middleware';
-import { listSites } from './sites-store';
+import { listOwnedSites } from './sites-store';
 
 const CALLBACK_PATH = '/api/auth/oidc/callback';
 const OIDC_SCOPE = 'openid email profile orgs roles offline_access';
@@ -232,7 +232,7 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
 
   const activeId = activeOrgId(session);
   const active = (session.orgs || []).find((o) => o.id === activeId) || null;
-  const sites = activeId ? await listSites(env.SITE_CONFIG, activeId) : [];
+  const sites = activeId ? await listOwnedSites(env.SITE_CONFIG, activeId) : [];
 
   const headers = new Headers({ 'Content-Type': 'application/json', ...cors });
   if (refreshCookie) headers.append('Set-Cookie', refreshCookie);

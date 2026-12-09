@@ -7,7 +7,7 @@ import { readSession } from './auth/session';
 import { isSameOrigin, canManage, activeOrgId } from './auth/middleware';
 import { dashboardOrigins } from './auth/routes';
 import {
-  listSites, claimSite, verifySite, removeSite,
+  listOwnedSites, claimSite, verifySite, removeSite,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
@@ -70,7 +70,7 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'GET') {
-    const sites = await listSites(env.SITE_CONFIG, orgId);
+    const sites = await listOwnedSites(env.SITE_CONFIG, orgId);
     return Response.json({ sites }, { headers: cors });
   }
 

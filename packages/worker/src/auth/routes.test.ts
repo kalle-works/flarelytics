@@ -142,9 +142,16 @@ describe('handleMe', () => {
     expect(((await res.json()) as { authenticated: boolean }).authenticated).toBe(false);
   });
 
-  it('returns orgs, active_org, role and the org site list when authenticated', async () => {
+  it('returns orgs, active_org, role and only the sites the org owns when authenticated', async () => {
     const env = makeEnv();
-    await env.SITE_CONFIG.put('org:org-a:sites', JSON.stringify([{ hostname: 'acme.com', label: 'Acme' }]));
+    await env.SITE_CONFIG.put('org:org-a:sites', JSON.stringify([
+      { hostname: 'acme.com', label: 'Acme' },
+      { hostname: 'www.legacy.com', label: 'Legacy' }, // inert www. entry
+      { hostname: 'moved.com', label: 'Moved' }, // owned by another org now
+    ]));
+    await env.SITE_CONFIG.put('site_owner:acme.com', 'org-a');
+    await env.SITE_CONFIG.put('site_owner:legacy.com', 'org-a');
+    await env.SITE_CONFIG.put('site_owner:moved.com', 'org-b');
     const cookie = await signedCookiePair(env, {
       email: 'm@b.c', sub: 'u1',
       orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'admin' }]),

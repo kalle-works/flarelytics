@@ -65,6 +65,17 @@ export async function listSites(kv: KVNamespace, orgId: string): Promise<OrgSite
 }
 
 /**
+ * The sites an org can actually query: bare list entries whose owner key names
+ * the org. Legacy `www.` entries and entries whose ownership moved elsewhere
+ * are left out, so what the dashboard shows matches what /query allows.
+ */
+export async function listOwnedSites(kv: KVNamespace, orgId: string): Promise<OrgSite[]> {
+  const sites = (await listSites(kv, orgId)).filter((s) => typeof s?.hostname === 'string' && bareHostname(s.hostname) === s.hostname);
+  const owners = await Promise.all(sites.map((s) => siteOwner(kv, s.hostname)));
+  return sites.filter((_, i) => owners[i] === orgId);
+}
+
+/**
  * The org that owns a hostname, or null if unclaimed. Reads only the bare
  * owner key; a legacy `site_owner:www.<host>` key grants nothing.
  */

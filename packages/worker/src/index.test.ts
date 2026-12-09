@@ -1276,6 +1276,24 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     expect(Array.isArray(body.sites)).toBe(true);
   });
 
+  it('session GET lists only the sites the org owns (no www. leftovers, no sites owned elsewhere)', async () => {
+    const env = authEnv();
+    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([
+      { hostname: 'mine.com', label: 'Mine' },
+      { hostname: 'www.mine.com', label: 'Mine' },
+      { hostname: 'theirs.com', label: 'Theirs' },
+    ]));
+    await env.SITE_CONFIG.put('site_owner:mine.com', 'u1');
+    await env.SITE_CONFIG.put('site_owner:theirs.com', 'u2');
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/admin/sites', { headers: { Cookie: cookie } }),
+      env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sites: [{ hostname: 'mine.com', label: 'Mine' }] });
+  });
+
   it('owner POST returns a pending DNS-TXT claim (no access until verified)', async () => {
     const env = authEnv();
     const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
@@ -1472,18 +1490,6 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('GET returns the active org site list for a session', async () => {
-    const env = authEnv();
-    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'mine.com', label: 'Mine' }]));
-    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
-    const res = await worker.fetch(
-      new Request('https://worker.test/admin/sites', { headers: { Cookie: cookie } }),
-      env, {} as ExecutionContext,
-    );
-    expect(res.status).toBe(200);
-    const body = await res.json() as { sites: { hostname: string }[] };
-    expect(body.sites).toEqual([{ hostname: 'mine.com', label: 'Mine' }]);
-  });
 });
 
 // ── Timing-safe X-API-Key comparisons ─────────────────────────────────────────
