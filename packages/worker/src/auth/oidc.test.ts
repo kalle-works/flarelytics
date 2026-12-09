@@ -144,6 +144,31 @@ describe('verifyIdToken claims and signing key', () => {
       } finally { idp.restore(); }
     });
   }
+
+  it('refetches the JWKS past the cache when the token names a key the cached copy lacks (rotation)', async () => {
+    const oldKey = await makeSigningKey('old');
+    const newKey = await makeSigningKey('new');
+    const idp = provider([[oldKey], [oldKey, newKey]]);
+    try {
+      // Warm the JWKS cache with the pre-rotation key set.
+      await verifyIdToken({ idToken: await signToken(oldKey, claims(idp.issuer)), issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      const verified = await verifyIdToken({ idToken: await signToken(newKey, claims(idp.issuer)), issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      expect(verified.sub).toBe('user-1');
+      expect(idp.jwksInits).toHaveLength(2);
+      expect((idp.jwksInits[1] as { cache?: string }).cache).toBe('no-store');
+    } finally { idp.restore(); }
+  });
+
+  it('rejects a token whose kid is still missing after the refetch, even though another EC key exists', async () => {
+    const published = await makeSigningKey('published');
+    const unknown = await makeSigningKey('unknown');
+    const idp = provider([[published]]);
+    try {
+      const token = await signToken(unknown, claims(idp.issuer));
+      await expect(verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' })).rejects.toThrow(/kid/);
+      expect(idp.jwksInits).toHaveLength(2);
+    } finally { idp.restore(); }
+  });
 });
 
 // ─── PKCE / state / nonce generation ─────────────────────────────────────────

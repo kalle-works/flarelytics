@@ -27,8 +27,10 @@ interface OidcDiscovery {
   end_session_endpoint?: string;
 }
 
+interface Jwk { kid?: string; use?: string; kty?: string; crv?: string; x?: string; y?: string }
+
 interface Jwks {
-  keys?: Array<{ kid?: string; use?: string; kty?: string; crv?: string; x?: string; y?: string }>;
+  keys?: Jwk[];
 }
 
 export interface OidcTokens {
@@ -67,18 +69,27 @@ export async function fetchDiscovery(issuer: string): Promise<OidcDiscovery> {
   return cachedJson(trimSlash(issuer) + '/.well-known/openid-configuration') as Promise<OidcDiscovery>;
 }
 
-export async function fetchJwks(jwksUri: string): Promise<Jwks> {
-  return cachedJson(jwksUri) as Promise<Jwks>;
+/**
+ * The provider's JWKS. Cached for 5 minutes in memory and at the edge;
+ * `bypassCache` skips both, for when a token names a key the cached copy
+ * doesn't have yet (key rotation).
+ */
+export async function fetchJwks(jwksUri: string, { bypassCache = false } = {}): Promise<Jwks> {
+  return cachedJson(jwksUri, bypassCache) as Promise<Jwks>;
 }
 
-async function cachedJson(url: string): Promise<unknown> {
-  const cached = _memCache.get(url);
+async function cachedJson(url: string, bypassCache = false): Promise<unknown> {
   const now = Date.now();
-  if (cached && cached.expiresAt > now) return cached.data;
-  const res = await fetch(url, {
-    cf: { cacheTtl: 300, cacheEverything: true },
-    headers: { Accept: 'application/json' },
-  });
+  const cached = _memCache.get(url);
+  if (!bypassCache && cached && cached.expiresAt > now) return cached.data;
+  const headers = { Accept: 'application/json' };
+  // `cache: 'no-store'` (compatibility_date >= 2024-11-11) bypasses the edge
+  // cache that the default path fills via cf.cacheTtl. workers-types doesn't
+  // declare the field on RequestInit yet, hence the cast.
+  const init = bypassCache
+    ? ({ cache: 'no-store', headers } as RequestInit)
+    : { cf: { cacheTtl: 300, cacheEverything: true }, headers };
+  const res = await fetch(url, init);
   if (!res.ok) throw new Error(`OIDC fetch ${res.status} ${url}`);
   const data = await res.json();
   _memCache.set(url, { data, expiresAt: now + DISCOVERY_TTL_MS });
@@ -224,10 +235,7 @@ export async function verifyIdToken(
   } catch { throw new Error('id_token: header/payload ei JSON'); }
   if (header.alg !== 'ES256') throw new Error(`id_token: vain ES256 sallittu, sai ${header.alg}`);
   const disc = await fetchDiscovery(issuer);
-  const jwks = await fetchJwks(disc.jwks_uri);
-  const keys = jwks.keys || [];
-  const jwk = keys.find((k) => k.kid === header.kid) || keys.find((k) => k.use === 'sig' && k.kty === 'EC');
-  if (!jwk) throw new Error('id_token: vastaavaa avainta ei löytynyt JWKSistä');
+  const jwk = await findSigningKey(disc.jwks_uri, header.kid);
   const sig = base64urlDecode(sigB64);
   if (sig.length !== 64) throw new Error('id_token: ES256-allekirjoituksen pitää olla 64 tavua');
   const ok = await verifyEs256(jwk, `${headerB64}.${payloadB64}`, sig);
@@ -241,6 +249,30 @@ export async function verifyIdToken(
   if (typeof payload.iat === 'number' && payload.iat - CLOCK_SKEW_SECS > now) throw new Error('id_token: iat tulevaisuudessa');
   if (expectedNonce && payload.nonce !== expectedNonce) throw new Error('id_token: nonce ei täsmää');
   return payload;
+}
+
+/**
+ * The JWKS key that signed a token. A token naming a `kid` must be verified
+ * with exactly that key: when the cached JWKS lacks it (the provider rotated
+ * keys), the JWKS is refetched once past every cache, and a kid still missing
+ * fails. A token without a `kid` is accepted only when the JWKS holds a single
+ * EC signing key, so the choice is never a guess.
+ */
+async function findSigningKey(jwksUri: string, kid: string | undefined): Promise<Jwk> {
+  const pick = (jwks: Jwks): Jwk | undefined => {
+    const keys = jwks.keys || [];
+    if (kid) return keys.find((k) => k.kid === kid);
+    const ecSigningKeys = keys.filter((k) => k.kty === 'EC' && (!k.use || k.use === 'sig'));
+    return ecSigningKeys.length === 1 ? ecSigningKeys[0] : undefined;
+  };
+  let jwk = pick(await fetchJwks(jwksUri));
+  if (!jwk && kid) jwk = pick(await fetchJwks(jwksUri, { bypassCache: true }));
+  if (!jwk) {
+    throw new Error(kid
+      ? `id_token: no JWKS key with kid "${kid}", even after refetching the JWKS`
+      : 'id_token: no kid in the header and the JWKS has no single EC signing key to use');
+  }
+  return jwk;
 }
 
 export async function buildEndSessionUrl(
