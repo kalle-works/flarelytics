@@ -358,6 +358,30 @@ describe('tracker', () => {
     expect(JSON.parse(lastBlobContent).canonical_url).toBe('https://kiiru.fi/bare');
   });
 
+  it('data-emit-canonical="false" leaves canonical emission off', async () => {
+    const script = document.createElement('script');
+    script.dataset.endpoint = 'https://analytics.example.com';
+    script.dataset.emitCanonical = 'false';
+    Object.defineProperty(document, 'currentScript', { configurable: true, value: script });
+    const link = document.createElement('link');
+    link.rel = 'canonical';
+    link.href = 'https://kiiru.fi/off';
+    document.head.appendChild(link);
+
+    await import('./tracker');
+
+    expect(JSON.parse(lastBlobContent)).not.toHaveProperty('canonical_url');
+  });
+
+  it('a failed init call does not block a later valid one', async () => {
+    const tracker = await import('./tracker');
+    expect(() => tracker.init(undefined as unknown as string)).toThrow();
+    tracker.init('https://analytics.example.com');
+
+    const pageviews = sentPayloads.map((p) => JSON.parse(p)).filter((p) => p.event === 'pageview');
+    expect(pageviews).toHaveLength(1);
+  });
+
   it('init is idempotent: a repeat call sends no second pageview and adds no scroll observer', async () => {
     FakeIntersectionObserver.instances.length = 0;
     (window as any).IntersectionObserver = FakeIntersectionObserver;
@@ -602,7 +626,8 @@ describe('tracker', () => {
     it.each([
       ['https://a.pages.dev/', 'https://b.pages.dev/x', 'b.pages.dev/x'],
       ['https://a.co.uk/', 'https://b.co.uk/x', 'b.co.uk/x'],
-    ])('treats sibling tenants of a shared suffix as external (%s -> %s)', async (here, there, expected) => {
+      ['http://192.168.1.5/', 'http://10.0.1.5/x', '10.0.1.5/x'],
+    ])('treats hosts that only share a suffix or IP octets as external (%s -> %s)', async (here, there, expected) => {
       stubLocation(here);
       document.body.innerHTML = `<a id="a1" href="${there}">link</a>`;
       const tracker = await import('./tracker');

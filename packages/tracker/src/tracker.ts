@@ -142,6 +142,8 @@ function send(event: string, data: Record<string, unknown> = {}, opts: { noRefer
 const SHARED_SUFFIX = /^(pages\.dev|workers\.dev|github\.io|netlify\.app|vercel\.app|co\.uk|com\.au)$/;
 
 function registrableDomain(hostname: string): string {
+  // IP addresses have no registrable part: 192.168.1.5 and 10.0.1.5 differ.
+  if (/^[\d.]+$/.test(hostname)) return hostname;
   const parts = hostname.split('.');
   return parts.slice(SHARED_SUFFIX.test(parts.slice(-2).join('.')) ? -3 : -2).join('.');
 }
@@ -286,8 +288,9 @@ export function init(workerEndpoint: string, options: InitOptions = {}): void {
   // A repeat call must not send a second pageview or stack listeners and
   // scroll observers.
   if (initialized) return;
-  initialized = true;
   endpoint = workerEndpoint.replace(/\/$/, '');
+  // Set only after the endpoint is usable, so a failed call can be retried.
+  initialized = true;
   emitCanonical = options.emitCanonical === true;
   allowLocalhost = options.allowLocalhost === true;
   scrollDepthEnabled = options.scrollDepth === true;
@@ -343,8 +346,8 @@ if (typeof document !== 'undefined') {
   if (ep) {
     init(ep, {
       scrollDepth: 'scrollDepth' in dataset,
-      // Presence-based like the other flags; data-emit-canonical="true" still works.
-      emitCanonical: 'emitCanonical' in dataset,
+      // Presence-based like the other flags; "true" still works and "false" turns it off.
+      emitCanonical: 'emitCanonical' in dataset && dataset.emitCanonical !== 'false',
       allowLocalhost: 'allowLocalhost' in dataset,
       noSpa: 'noSpa' in dataset,
     });
