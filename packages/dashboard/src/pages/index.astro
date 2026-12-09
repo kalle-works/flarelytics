@@ -19,7 +19,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
     <p class="gate-text">Sign in to view your analytics.</p>
     <button id="login-btn" type="button" class="btn btn--dark btn--block">Sign in</button>
     <p id="auth-error" class="gate-note text-error" hidden></p>
-    <p id="auth-empty" class="gate-note" hidden>Your organization has no sites yet. Add one once signed in, or ask an admin.</p>
+    <p id="auth-empty" class="gate-note" hidden>Your account does not belong to an organization yet. Ask an admin to invite you.</p>
   </div>
 
   <!-- Dashboard -->
@@ -40,7 +40,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
           </div>
         </div>
         <!-- Site switcher: a disclosure (button + panel), not a menu -->
-        <div id="site-switcher" class="switcher">
+        <div id="site-switcher" class="switcher needs-site">
           <button id="site-switcher-btn" type="button" class="switcher-btn" aria-expanded="false" aria-controls="site-switcher-menu">
             <span class="sr-only">Site: </span><span id="site-switcher-label" class="switcher-label"></span>
             <span class="switcher-caret" aria-hidden="true"></span>
@@ -54,19 +54,19 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         </div>
       </div>
       <div class="page-header-group page-header-group--tight">
-        <div id="period-group" class="period-group" role="group" aria-label="Time period">
+        <div id="period-group" class="period-group needs-site" role="group" aria-label="Time period">
           <button type="button" class="period-btn" data-period="7d" aria-pressed="true">7d</button>
           <button type="button" class="period-btn" data-period="30d" aria-pressed="false">30d</button>
           <button type="button" class="period-btn" data-period="90d" aria-pressed="false">90d</button>
         </div>
-        <button id="live-btn" type="button" class="btn" aria-pressed="false" title="Show visitors from the last 30 minutes">
+        <button id="live-btn" type="button" class="btn needs-site" aria-pressed="false" title="Show visitors from the last 30 minutes">
           <span id="live-dot" class="live-dot" aria-hidden="true"></span>
           LIVE
         </button>
-        <button id="refresh-btn" type="button" class="btn" title="Reload all panels">REFRESH</button>
-        <button id="export-btn" type="button" class="btn" title="Download every table as one CSV file" disabled>EXPORT</button>
-        <a id="loop-link" class="btn" href="/loop/" title="Open the distribution loop view">LOOP</a>
-        <button id="sites-btn" type="button" class="btn" aria-expanded="false" aria-controls="sites-panel" title="Add or remove sites">SITES</button>
+        <button id="refresh-btn" type="button" class="btn needs-site" title="Reload all panels">REFRESH</button>
+        <button id="export-btn" type="button" class="btn needs-site" title="Download every table as one CSV file" disabled>EXPORT</button>
+        <a id="loop-link" class="btn needs-site" href="/loop/" title="Open the distribution loop view">LOOP</a>
+        <button id="sites-btn" type="button" class="btn needs-site" aria-expanded="false" aria-controls="sites-panel" title="Add or remove sites">SITES</button>
         <button id="logout-btn" type="button" class="btn" title="Sign out">SIGN OUT</button>
       </div>
     </div>
@@ -84,6 +84,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
           <h2 class="section-title">Sites</h2>
           <button id="sites-close" type="button" class="btn btn--sm">CLOSE</button>
         </div>
+        <p id="sites-intro" class="mono-note section-note" hidden>Your organization has no sites yet. Add the first one to start seeing analytics: enter its hostname, add the DNS record shown, then verify.</p>
         <div id="sites-list" class="section"></div>
         <form id="add-site-form" class="form-row" novalidate>
           <label class="sr-only" for="new-origin">Site hostname</label>
@@ -96,6 +97,13 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
       </div>
     </div>
 
+    <!-- Members of an organization without sites get an explanation instead of the sites panel -->
+    <div id="first-site-member" class="card card--accent section" hidden>
+      <h2 class="section-title">No sites yet</h2>
+      <p class="section-subtext">Your organization has no sites yet. Ask an owner or admin to add the first one, then reload this page.</p>
+    </div>
+
+    <div id="data-region">
     <!-- KPI Cards -->
     <div id="kpi-cards" class="grid-kpi" aria-live="polite" aria-atomic="false">
       <div class="card kpi" data-kpi="views">
@@ -460,6 +468,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         </div>
       </div>
     </div>
+    </div>
   </div>
 </Layout>
 
@@ -766,13 +775,22 @@ function bootstrap(preferSite) {
       renderOrgSwitcher();
 
       if (!session.sites.length) {
-        // Signed in but the org owns no sites yet.
-        authGate.hidden = false;
-        dashboard.hidden = true;
-        $('login-btn').hidden = true;
-        authEmpty.hidden = false;
+        if (!session.active_org) {
+          // Signed in, but not a member of any organization.
+          authGate.hidden = false;
+          dashboard.hidden = true;
+          $('login-btn').hidden = true;
+          authEmpty.hidden = false;
+          return;
+        }
+        // The organization owns no sites yet (or its last one was removed):
+        // keep the header (org switcher, sign out) and offer the add flow.
+        authGate.hidden = true;
+        dashboard.hidden = false;
+        setEmptyMode(true);
         return;
       }
+      setEmptyMode(false);
 
       // Pick the requested / URL / last-used site, else the first.
       var want = preferSite || parseUrlState(location.search).site;
@@ -792,6 +810,34 @@ function bootstrap(preferSite) {
       if (err instanceof AuthError) { showLogin(); return; }
       showLogin('Could not reach the analytics worker.');
     });
+}
+
+// First-site state: the organization has no sites, so there is nothing to
+// query. Owners and admins get the add/verify flow; members get an explanation.
+var emptyMode = false;
+
+function setEmptyMode(on) {
+  var wasEmpty = emptyMode;
+  emptyMode = on;
+  $('data-region').hidden = on;
+  document.querySelectorAll('.needs-site').forEach(function(el) { el.hidden = on; });
+  $('sites-close').hidden = on;
+  $('sites-intro').hidden = !on;
+  $('first-site-member').hidden = !(on && !canManageSites());
+  if (on) {
+    stopLive();
+    showBanner('');
+    pendingRemove = null;
+    if (canManageSites()) {
+      sitesPanel.hidden = false;
+      loadSites();
+    } else {
+      sitesPanel.hidden = true;
+    }
+  } else if (wasEmpty) {
+    sitesPanel.hidden = true;
+    sitesBtn.setAttribute('aria-expanded', 'false');
+  }
 }
 
 // Any AuthError from a /query call routes here instead of being treated as
@@ -1662,6 +1708,7 @@ function openSitesPanel(focusInput) {
 }
 
 function closeSitesPanel() {
+  if (emptyMode) return; // the panel is the whole page until a site exists
   sitesPanel.hidden = true;
   sitesBtn.setAttribute('aria-expanded', 'false');
   pendingRemove = null;
