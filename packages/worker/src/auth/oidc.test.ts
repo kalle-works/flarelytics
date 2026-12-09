@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { verifyEs256, base64urlEncode, utf8ToBytes } from './crypto';
 import { verifyIdToken, generatePkce, generateState, generateNonce } from './oidc';
 
@@ -63,6 +63,87 @@ describe('verifyIdToken guards', () => {
   it('rejects a token with a non-JSON header', async () => {
     await expect(verifyIdToken({ idToken: 'bm90anNvbg.bm90anNvbg.AAAA', ...opts })).rejects.toThrow();
   });
+});
+
+// ─── verifyIdToken against a real ES256 key (WebCrypto) ─────────────────────
+// The provider's discovery document and JWKS are served by a fetch mock. Each
+// test uses its own issuer URL because discovery/JWKS responses are cached
+// in module memory per URL.
+describe('verifyIdToken claims and signing key', () => {
+  const CLIENT_ID = 'flarelytics';
+  let issuerSeq = 0;
+
+  interface SigningKey { kid: string; priv: CryptoKey; jwk: Record<string, unknown> }
+
+  async function makeSigningKey(kid: string): Promise<SigningKey> {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const pub = await crypto.subtle.exportKey('jwk', pair.publicKey) as JsonWebKey;
+    return { kid, priv: pair.privateKey, jwk: { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y, kid, use: 'sig', alg: 'ES256' } };
+  }
+
+  async function signToken(key: SigningKey, payload: Record<string, unknown>): Promise<string> {
+    const h = base64urlEncode(utf8ToBytes(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: key.kid })));
+    const p = base64urlEncode(utf8ToBytes(JSON.stringify(payload)));
+    // WebCrypto ECDSA emits the raw 64-byte r||s form JWS uses.
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key.priv, utf8ToBytes(`${h}.${p}`)));
+    return `${h}.${p}.${base64urlEncode(sig)}`;
+  }
+
+  /**
+   * Serve discovery + JWKS for a fresh issuer. `jwksResponses` is consumed in
+   * order, one per JWKS fetch (the last one repeats).
+   */
+  function provider(jwksResponses: SigningKey[][]) {
+    const issuer = `https://idp-${++issuerSeq}.test`;
+    const jwksUri = `${issuer}/jwks`;
+    const jwksInits: RequestInit[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `${issuer}/.well-known/openid-configuration`) {
+        return Response.json({ authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`, jwks_uri: jwksUri });
+      }
+      if (url === jwksUri) {
+        const keys = jwksResponses[Math.min(jwksInits.length, jwksResponses.length - 1)];
+        jwksInits.push(init ?? {});
+        return Response.json({ keys: keys.map((k) => k.jwk) });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    return { issuer, jwksInits, restore: () => fetchMock.mockRestore() };
+  }
+
+  function claims(issuer: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+    const now = Math.floor(Date.now() / 1000);
+    return { iss: issuer, aud: CLIENT_ID, sub: 'user-1', exp: now + 300, iat: now, nonce: 'n-1', ...over };
+  }
+
+  it('accepts a token signed by the provider key with matching iss, aud, exp and nonce', async () => {
+    const key = await makeSigningKey('k1');
+    const idp = provider([[key]]);
+    try {
+      const token = await signToken(key, claims(idp.issuer));
+      const verified = await verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      expect(verified.sub).toBe('user-1');
+    } finally { idp.restore(); }
+  });
+
+  // Each case changes exactly one claim from the accepted token above.
+  const rejected: Array<[string, (issuer: string) => Record<string, unknown>]> = [
+    ['another issuer', () => ({ iss: 'https://evil.test' })],
+    ['another audience', () => ({ aud: 'some-other-client' })],
+    ['an expired token', () => ({ exp: Math.floor(Date.now() / 1000) - 120 })],
+    ['a nonce from another login', () => ({ nonce: 'n-other' })],
+  ];
+  for (const [label, override] of rejected) {
+    it(`rejects ${label}`, async () => {
+      const key = await makeSigningKey('k1');
+      const idp = provider([[key]]);
+      try {
+        const token = await signToken(key, claims(idp.issuer, override(idp.issuer)));
+        await expect(verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' })).rejects.toThrow();
+      } finally { idp.restore(); }
+    });
+  }
 });
 
 // ─── PKCE / state / nonce generation ─────────────────────────────────────────

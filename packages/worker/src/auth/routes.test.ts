@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin } from './routes';
+import { describe, it, expect, vi } from 'vitest';
+import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback } from './routes';
+import { buildOidcFlowCookie } from './oidc';
 import type { AuthEnv } from './routes';
 import { createSessionCookie, buildOrgList } from './session';
 
@@ -73,6 +74,23 @@ describe('handleLogin', () => {
   it('returns 503 when SSO is not configured', async () => {
     const res = await handleLogin(new Request('https://api/api/auth/login'), makeEnv({ OIDC_ISSUER: undefined }));
     expect(res.status).toBe(503);
+  });
+});
+
+describe('handleCallback', () => {
+  it('rejects a callback whose state does not match the signed flow cookie (login CSRF), before any token exchange', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('token exchange must not be attempted');
+    });
+    try {
+      const flowCookie = (await buildOidcFlowCookie({ state: 'state-from-login', nonce: 'n', verifier: 'v', secret: SECRET })).split(';')[0];
+      const res = await handleCallback(new Request('https://api/api/auth/oidc/callback?code=attacker-code&state=attacker-state', {
+        headers: { Cookie: flowCookie },
+      }), makeEnv());
+      expect(res.status).toBe(400);
+      expect(res.headers.get('Set-Cookie') ?? '').not.toContain('__Secure-fl_session=');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { fetchSpy.mockRestore(); }
   });
 });
 
