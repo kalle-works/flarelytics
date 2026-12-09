@@ -1225,6 +1225,7 @@ function loadAll() {
   funnelGuard.next(); // a funnel request from the previous load must not render over this one
   showBanner('');
   resetExports();
+  if (liveActive && liveSite !== site) loadLive(); // switching site refreshes the live panel at once
 
   document.querySelectorAll('#kpi-cards .kpi-value').forEach(function(el) { el.innerHTML = skel(70); });
   document.querySelectorAll('.kpi-wow').forEach(function(el) { el.textContent = ''; el.className = 'kpi-wow'; });
@@ -1556,6 +1557,8 @@ function renderDrilldownScroll(data) {
 // ---- Live panel ------------------------------------------------------------
 var liveActive = false;
 var liveTimer = null;
+var liveSite = null; // the site the numbers on screen belong to
+var liveGuard = createLoadGuard();
 
 function liveQuery(q) {
   return guardedFetch(buildQueryUrl(WORKER, q, { period: '7d', site: site }), null);
@@ -1580,6 +1583,15 @@ function renderLiveList(id, data, labelField, valueField, emptyText, failedText)
 function loadLive() {
   if (!liveActive) return;
   if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+  // A newer call (for example after a site switch) supersedes any request
+  // still in flight, whose answer would describe the previous site.
+  var gen = liveGuard.next();
+  if (liveSite !== site) {
+    liveSite = site;
+    ['live-visitors', 'live-pageviews'].forEach(function(id) { $(id).textContent = '-'; });
+    ['live-pages-list', 'live-referrers-list', 'live-chart'].forEach(function(id) { $(id).innerHTML = ''; });
+    destroyChart('live-chart');
+  }
   var pulse = $('live-pulse');
   pulse.classList.add('is-loading');
 
@@ -1589,6 +1601,7 @@ function loadLive() {
     liveQuery('hourly-today'),
     liveQuery('live-referrers'),
   ]).then(function(results) {
+    if (!liveGuard.isCurrent(gen)) return;
     var visitorData = rows(results[0]);
     var visitors = visitorData.length ? visitorData[0].visitors : 0;
     var pageviews = visitorData.length ? visitorData[0].pageviews : 0;
@@ -1618,6 +1631,8 @@ function startLive() {
 
 function stopLive() {
   liveActive = false;
+  liveGuard.next();
+  liveSite = null;
   if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
   destroyChart('live-chart');
   $('live-panel').hidden = true;
