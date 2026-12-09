@@ -106,16 +106,6 @@ body {
 .page-header-group { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .page-header-group--tight { gap: 0.5rem; }
 .brand-link { display: flex; align-items: center; gap: 0.75rem; text-decoration: none; color: inherit; }
-.nav-link {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--accent-text);
-  text-decoration: none;
-}
-.nav-link:hover { color: var(--accent-hover); text-decoration: underline; }
 
 .gate { max-width: 400px; margin: 5rem auto; text-align: center; }
 .gate--wide { max-width: 520px; }

@@ -45,4 +45,15 @@ describe('createDisclosure', () => {
     document.getElementById('elsewhere')!.click();
     expect(panel.hidden).toBe(true);
   });
+
+  it('closes when focus moves outside the widget, but not when it moves within', () => {
+    const { button, panel } = mount();
+    button.click();
+    const item = document.getElementById('item')!;
+    const elsewhere = document.getElementById('elsewhere')!;
+    item.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: button }));
+    expect(panel.hidden).toBe(false);
+    item.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: elsewhere }));
+    expect(panel.hidden).toBe(true);
+  });
 });
