@@ -116,6 +116,21 @@ describe('POST /admin/sites', () => {
     expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://newsite.com']);
   });
 
+  it('refuses to overwrite a corrupt allowed_origins value and leaves it as it was', async () => {
+    const env = makeEnv();
+    await env.SITE_CONFIG.put('allowed_origins', '["https://a.com", "https://b.com"');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://newsite.com' }),
+    }), env, {} as ExecutionContext);
+    vi.restoreAllMocks();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toHaveProperty('hint');
+    expect(await env.SITE_CONFIG.get('allowed_origins')).toBe('["https://a.com", "https://b.com"');
+  });
+
   it('returns 400 (not 500) for a malformed JSON body', async () => {
     const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
       method: 'POST',

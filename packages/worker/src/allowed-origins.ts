@@ -16,6 +16,13 @@ export function envAllowedOrigins(env: Pick<Env, 'ALLOWED_ORIGINS'>): string[] {
   return env.ALLOWED_ORIGINS ? env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean) : [];
 }
 
+/** The stored KV value is not a JSON array of origin strings. */
+export class CorruptAllowedOriginsError extends Error {
+  constructor() {
+    super(`KV key "${ALLOWED_ORIGINS_KV_KEY}" is not a JSON array of origin strings; refusing to overwrite it`);
+  }
+}
+
 /**
  * Origins stored in KV. A missing, corrupt or non-array value reads as empty,
  * so a bad key degrades to the env list instead of failing every /track.
@@ -44,9 +51,27 @@ export async function fetchAllowedOrigins(env: Pick<Env, 'ALLOWED_ORIGINS' | 'SI
   return [...new Set([...envAllowedOrigins(env), ...kvOrigins])];
 }
 
-/** Add origins to the KV list. Writes only when something changed. */
+/**
+ * The KV list for a read-modify-write. Unlike readKvAllowedOrigins this does
+ * not tolerate a corrupt value: writing `[new]` over it would silently drop
+ * every origin it held. Throws CorruptAllowedOriginsError instead.
+ */
+async function readKvAllowedOriginsForWrite(kv: KVNamespace): Promise<string[]> {
+  const raw = await kv.get(ALLOWED_ORIGINS_KV_KEY);
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new CorruptAllowedOriginsError();
+  }
+  if (!Array.isArray(parsed) || !parsed.every((o) => typeof o === 'string')) throw new CorruptAllowedOriginsError();
+  return parsed;
+}
+
+/** Add origins to the KV list. Writes only when something changed. Throws CorruptAllowedOriginsError on a corrupt value. */
 export async function addKvAllowedOrigins(kv: KVNamespace, origins: string[]): Promise<string[]> {
-  const current = await readKvAllowedOrigins(kv);
+  const current = await readKvAllowedOriginsForWrite(kv);
   const missing = origins.filter((o) => !current.includes(o));
   if (missing.length === 0) return current;
   const next = [...current, ...missing];
@@ -54,9 +79,9 @@ export async function addKvAllowedOrigins(kv: KVNamespace, origins: string[]): P
   return next;
 }
 
-/** Remove origins from the KV list. Env origins are untouched. Writes only when something changed. */
+/** Remove origins from the KV list. Env origins are untouched. Writes only when something changed. Throws CorruptAllowedOriginsError on a corrupt value. */
 export async function removeKvAllowedOrigins(kv: KVNamespace, origins: string[]): Promise<string[]> {
-  const current = await readKvAllowedOrigins(kv);
+  const current = await readKvAllowedOriginsForWrite(kv);
   const next = current.filter((o) => !origins.includes(o));
   if (next.length === current.length) return current;
   await kv.put(ALLOWED_ORIGINS_KV_KEY, JSON.stringify(next));

@@ -14,6 +14,7 @@ import { timingSafeEqual } from './auth/crypto';
 import { dataCorsHeaders } from './cors';
 import {
   fetchAllowedOrigins, envAllowedOrigins, addKvAllowedOrigins, removeKvAllowedOrigins,
+  CorruptAllowedOriginsError, ALLOWED_ORIGINS_KV_KEY,
 } from './allowed-origins';
 import { bareHostname } from './hostname';
 
@@ -21,6 +22,19 @@ const SITES_PATH = '/admin/sites';
 const VERIFY_PATH = '/admin/sites/verify';
 
 export async function handleAdminSites(request: Request, env: Env): Promise<Response> {
+  try {
+    return await routeAdminSites(request, env);
+  } catch (err) {
+    if (!(err instanceof CorruptAllowedOriginsError)) throw err;
+    console.log(`[admin] ${err.message}`);
+    return Response.json({
+      error: 'allowed_origins is corrupt',
+      hint: `The SITE_CONFIG KV key "${ALLOWED_ORIGINS_KV_KEY}" is not a JSON array of origin strings, so it was not changed. Fix or delete it (wrangler kv key get/put --binding SITE_CONFIG ${ALLOWED_ORIGINS_KV_KEY}) and retry. /track keeps accepting ALLOWED_ORIGINS meanwhile.`,
+    }, { status: 500, headers: dataCorsHeaders(request, env) });
+  }
+}
+
+async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   const cors = dataCorsHeaders(request, env);
 
   if (!env.SITE_CONFIG) {
