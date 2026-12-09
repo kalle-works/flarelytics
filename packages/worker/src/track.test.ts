@@ -123,6 +123,7 @@ describe('handleTrack — payload shape validation', () => {
     ['a non-string referrer', '{"event":"pageview","path":"/","referrer":{"host":"x"}}'],
     ['a non-string utm_source', '{"event":"pageview","path":"/","utm_source":1}'],
     ['non-object props', '{"event":"signup","path":"/","props":"plan=pro"}'],
+    ['an object-valued prop that String() cannot convert', '{"event":"signup","path":"/","props":{"plan":{"toString":1}}}'],
   ];
   for (const [label, body] of cases) {
     it(`answers 400 with a hint for ${label}`, async () => {
@@ -140,6 +141,20 @@ describe('handleTrack — payload shape validation', () => {
       expect(writeDataPoint).not.toHaveBeenCalled();
     });
   }
+});
+
+describe('handleTrack — props values', () => {
+  it('stores string, number and boolean prop values as text and skips null ones', async () => {
+    const writeDataPoint = vi.fn();
+    const env = { ANALYTICS: { writeDataPoint }, QUERY_API_KEY: 'test-key', ALLOWED_ORIGINS: 'https://example.com' } as unknown as Env;
+    const res = await handleTrack(new Request('https://worker.test/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0', Origin: 'https://example.com' },
+      body: JSON.stringify({ event: 'signup', path: '/', props: { plan: 'pro', seats: 5, trial: true, coupon: null } }),
+    }), env, { waitUntil: vi.fn() } as unknown as ExecutionContext);
+    expect(res.status).toBe(204);
+    expect(writeDataPoint.mock.calls[0][0].blobs[4]).toBe('pro|5|true');
+  });
 });
 
 describe('handleTrack — server-side bot hits', () => {

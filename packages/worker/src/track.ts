@@ -115,8 +115,10 @@ export type ParsedTrackBody =
 
 /**
  * Parse a /track body and check its shape: a JSON object whose string fields
- * are strings and whose `props` is an object. Returns the 400 hint otherwise,
- * so malformed input is refused instead of throwing inside the handler.
+ * are strings and whose `props` is an object of string, number or boolean
+ * values. Returns the 400 hint otherwise, so malformed input is refused
+ * instead of throwing inside the handler. On success `props` holds strings
+ * only (null values are dropped), matching TrackPayload.
  */
 export function parseTrackBody(bodyText: string): ParsedTrackBody {
   let raw: unknown;
@@ -136,8 +138,21 @@ export function parseTrackBody(bodyText: string): ParsedTrackBody {
     }
   }
   const props = obj.props;
-  if (props !== undefined && props !== null && (typeof props !== 'object' || Array.isArray(props))) {
-    return { ok: false, hint: '"props" must be an object of key-value pairs, e.g. { "plan": "pro" }.' };
+  if (props !== undefined && props !== null) {
+    if (typeof props !== 'object' || Array.isArray(props)) {
+      return { ok: false, hint: '"props" must be an object of key-value pairs, e.g. { "plan": "pro" }.' };
+    }
+    const entries: Array<[string, string]> = [];
+    for (const [key, value] of Object.entries(props)) {
+      if (value === null) continue;
+      // Anything else (objects, arrays) has no meaningful string form, and
+      // String() throws on an object like { "toString": 1 }.
+      if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+        return { ok: false, hint: `"props.${key}" must be a string, number or boolean.` };
+      }
+      entries.push([key, String(value)]);
+    }
+    obj.props = Object.fromEntries(entries);
   }
   return { ok: true, payload: obj as unknown as TrackPayload | LegacyPayload };
 }
@@ -364,7 +379,7 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
   // URL-encoded pipe already looks, so an escaped value round-trips the same
   // way a real encoded pipe would if it appeared in, say, a URL prop.
   const propValue = body.props
-    ? Object.values(body.props).map((v) => String(v).replace(/\|/g, '%7C')).join('|').slice(0, 200)
+    ? Object.values(body.props).map((v) => v.replace(/\|/g, '%7C')).join('|').slice(0, 200)
     : '';
 
   // Derive site early so we can preflight v1-only constraints. Read "site"
