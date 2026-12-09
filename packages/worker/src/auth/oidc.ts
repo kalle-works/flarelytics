@@ -44,6 +44,7 @@ export interface OidcTokens {
 export interface OidcClaims {
   sub?: string;
   email?: string;
+  email_verified?: boolean;
   name?: string;
   picture?: string;
   iss?: string;
@@ -219,6 +220,15 @@ export async function fetchUserinfo(issuer: string, accessToken: string): Promis
     throw new Error(`OIDC userinfo ${res.status}: ${text.slice(0, 200)}`);
   }
   return res.json() as Promise<OidcClaims>;
+}
+
+/**
+ * The claims' email, or '' unless the provider marks it verified. The session
+ * email decides ADMIN_EMAILS superadmin access, so an address the user merely
+ * typed in at the provider must never reach it.
+ */
+export function verifiedEmail(claims: OidcClaims): string {
+  return claims.email_verified === true && typeof claims.email === 'string' ? claims.email : '';
 }
 
 export async function verifyIdToken(

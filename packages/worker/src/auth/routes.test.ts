@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback } from './routes';
 import { buildOidcFlowCookie } from './oidc';
 import type { AuthEnv } from './routes';
-import { createSessionCookie, buildOrgList } from './session';
+import { createSessionCookie, buildOrgList, readSession } from './session';
+import { makeSigningKey, signToken } from './test-signing-key';
 
 const SECRET = 'test-session-secret-at-least-32-chars-long';
 
@@ -91,6 +92,46 @@ describe('handleCallback', () => {
       expect(res.headers.get('Set-Cookie') ?? '').not.toContain('__Secure-fl_session=');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally { fetchSpy.mockRestore(); }
+  });
+});
+
+describe('handleCallback session email', () => {
+  let issuerSeq = 0;
+
+  /** Run a full callback against a fake provider whose id_token carries `claims`. */
+  async function loginWith(claims: Record<string, unknown>) {
+    const issuer = `https://idp-callback-${++issuerSeq}.test`;
+    const key = await makeSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await signToken(key, { iss: issuer, aud: 'flarelytics', sub: 'user-1', exp: now + 300, iat: now, nonce: 'n-1', ...claims });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${issuer}/.well-known/openid-configuration`) {
+        return Response.json({ token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` });
+      }
+      if (url === `${issuer}/token`) return Response.json({ id_token: idToken, scope: 'openid email orgs' });
+      if (url === `${issuer}/jwks`) return Response.json({ keys: [key.jwk] });
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    try {
+      const flowCookie = (await buildOidcFlowCookie({ state: 's-1', nonce: 'n-1', verifier: 'v', secret: SECRET })).split(';')[0];
+      const res = await handleCallback(new Request('https://api/api/auth/oidc/callback?code=c&state=s-1', {
+        headers: { Cookie: flowCookie },
+      }), makeEnv({ OIDC_ISSUER: issuer }));
+      expect(res.status).toBe(302);
+      const sessionCookie = /__Secure-fl_session=[^;]+/.exec(res.headers.get('Set-Cookie') ?? '')![0];
+      return readSession(new Request('https://api/', { headers: { Cookie: sessionCookie } }), SECRET);
+    } finally { fetchSpy.mockRestore(); }
+  }
+
+  // makeEnv lists kalle@kalle.works in ADMIN_EMAILS.
+  it('keeps an ADMIN_EMAILS address out of the session unless the provider marks it verified', async () => {
+    expect((await loginWith({ email: 'kalle@kalle.works', email_verified: false }))?.email).toBe('');
+    expect((await loginWith({ email: 'kalle@kalle.works' }))?.email).toBe('');
+  });
+
+  it('puts a verified address in the session', async () => {
+    expect((await loginWith({ email: 'kalle@kalle.works', email_verified: true }))?.email).toBe('kalle@kalle.works');
   });
 });
 
