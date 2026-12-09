@@ -1213,20 +1213,20 @@ describe('multi-org auth — /query', () => {
     fetchMock.mockRestore();
   });
 
-  it('session may query a www.-prefixed site its org owns, and the SQL scopes to the bare hostname', async () => {
+  it('session may query a www.-prefixed site its org owns, and the SQL scopes to the bare hostname (www.www. too)', async () => {
     const fetchMock = cfMock();
     const env = authEnv();
     await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
     await env.SITE_CONFIG.put('site_owner:example.com', 'u1');
     const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
     const res = await worker.fetch(
-      new Request('https://worker.test/query?q=top-pages&site=www.example.com', { headers: { Cookie: cookie } }),
+      new Request('https://worker.test/query?q=top-pages&site=www.www.example.com', { headers: { Cookie: cookie } }),
       env, {} as ExecutionContext,
     );
     expect(res.status).toBe(200);
     const sql = String(fetchMock.mock.calls[0][1]?.body);
     expect(sql).toContain("blob10 = 'example.com'");
-    expect(sql).not.toContain("blob10 = 'www.example.com'");
+    expect(sql).not.toContain('www.');
     fetchMock.mockRestore();
   });
 

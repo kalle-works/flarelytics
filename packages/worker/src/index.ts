@@ -85,6 +85,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const queryName = url.searchParams.get('q');
   const periodParam = url.searchParams.get('period') || '30d';
   // blob10 holds the bare hostname, so `?site=www.example.com` means example.com.
+  // Normalized once here; the access check and the SQL get this same string.
   const rawSiteParam = url.searchParams.get('site');
   const siteParam = rawSiteParam ? bareHostname(rawSiteParam) : rawSiteParam;
 

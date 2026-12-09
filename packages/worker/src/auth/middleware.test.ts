@@ -108,6 +108,12 @@ describe('assertSiteAccess', () => {
     await expect(assertSiteAccess(kv, session({ active_org: 'org-b' }), 'beta.com')).rejects.toBeInstanceOf(Response);
   });
 
+  it('refuses a site string that is not already bare, even for the owner (the approved string must be the queried one)', async () => {
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'acme.com');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'www.acme.com')).rejects.toBeInstanceOf(Response);
+  });
+
   it('rejects a listed site whose ownership belongs to another org', async () => {
     const kv = mockKV();
     await seedSite(kv, 'org-a', 'acme.com');
