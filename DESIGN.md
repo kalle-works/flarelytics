@@ -12,6 +12,11 @@
 - **Mood:** Professional developer tool that feels approachable and trustworthy. Light, clean, warm. The dark code blocks provide contrast and signal "this is for builders." Amber accent adds warmth without being generic.
 - **Reference sites:** Vercel, Linear, Resend (clean developer tool aesthetic, light mode)
 
+## Implementation (landing site)
+- Shared tokens and base styles live in `packages/landing/src/styles/site.css`, inlined by `src/layouts/Base.astro` (nav, footer, tracker). Docs pages use `src/layouts/Docs.astro`, which owns the sidebar, breadcrumb, pager and feedback prompt.
+- Page-specific CSS goes in `<style is:inline slot="head">` so it loads after the shared styles.
+- The landing page dashboard excerpt (`src/components/DashboardPreview.astro`) uses the dashboard's component patterns with seeded sample data, labeled as sample data.
+
 ## Typography
 - **Display/Hero:** Satoshi 900 — geometric, modern, not overused in the analytics space. Letter-spacing: -0.035em
 - **Body:** System UI stack (-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif) — zero load time, native feel
@@ -72,7 +77,9 @@
 - **Buttons secondary:** Transparent, 1px border, muted text. Hover: dark border, dark text.
 - **Cards:** White surface, 1px border, 6px radius, 16-20px padding
 - **Tables:** Monospace font for headers (uppercase, 10px, muted), tabular-nums for data
-- **Code blocks:** Dark bg (#1c1917), amber highlights for strings/success, gray for comments
+- **Code blocks:** Dark bg (#1c1917), amber highlights for strings/success, gray for comments. The header bar (#292524) carries an optional file label in mono; no window-control dots. Lines don't wrap; long lines scroll.
+- **Callout (.note):** Accent-light bg, 1px #fde68a border, 6px radius. No thick colored side border.
+- **Spec list:** For enumerations like event types or setup steps: 1px ink top rule, rows split by 1px borders, mono term in a fixed 180px column, description beside it. Collapses to one column under 760px. Preferred over grids of same-size cards.
 - **Badges:** Amber light bg (#fffbeb), dark amber text (#92400e for WCAG AA 7.8:1), pill shape (border-radius: 20px), monospace font
 - **KPI cards:** Monospace label (uppercase, muted), large monospace value
 - **Progress/category bars:** Full-width track (border-light bg), filled bar (accent for positive data, stone-600 for secondary/filtered data), 2px radius. Label left, value right, monospace.
@@ -87,6 +94,7 @@
 - Hero images or screenshots above the fold
 - Rounded bubbly elements (keep radius tight at 4-6px)
 - Generic SaaS marketing patterns (centered everything, 3-column icon grids)
+- Gradient text; eyebrow labels above headings
 
 ## Accessibility
 - **Target:** WCAG AA (4.5:1 for normal text, 3:1 for large text and UI components)
@@ -111,3 +119,4 @@
 | 2026-03-30 | Burnt orange accent (#dc6b14) | Shifted from amber (#d97706) to burnt orange. More energy, still warm. WCAG 3.8:1 on light (better than amber's 3.0:1). |
 | 2026-04-12 | Stone-600 (#57534e) for bot data viz | Bot/blocked traffic uses muted stone, real traffic uses accent orange. Visual separation without adding a new hue to the palette. |
 | 2026-04-12 | Added overlay, progress bar, chart patterns | Dashboard expanded with bot analytics and article drill-down. Documented new component patterns to keep system coherent. |
+| 2026-12-09 | Landing page reworked: left-aligned grid, dashboard excerpt below the fold, spec lists | The page had drifted into the centered SaaS template the anti-patterns ban. Shared layouts keep landing, docs and stats in step. |

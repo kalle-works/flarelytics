@@ -131,7 +131,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 ## Available Queries
 
-41 queries available via `GET /query?q=<name>&period=<period>&site=<hostname>`:
+43 queries available via `GET /query?q=<name>&period=<period>&site=<hostname>`:
 
 **Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories`, `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
 
@@ -147,7 +147,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 **Geo/Devices:** `countries`, `countries-by-page` (?page=), `devices`, `browsers`, `operating-systems`
 
-**Conversions:** `outbound-links`, `page-performance`, `custom-events`, `conversion-funnel`, `funnel-by-event` (?event_name=)
+**Conversions:** `outbound-links`, `page-performance`, `custom-events`, `conversion-funnel`, `funnel-by-event` (?event_name=), `conversion-sources` (?event_name=a,b), `event-properties` (?event_name=)
 
 **Live (30-min window):** `live-visitors`, `live-pages`, `live-referrers`, `hourly-today`
 

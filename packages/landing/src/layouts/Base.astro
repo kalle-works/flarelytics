@@ -1,0 +1,91 @@
+---
+import siteCss from '../styles/site.css?raw';
+
+export interface Props {
+  title: string;
+  description: string;
+  /** Path on flarelytics.dev, e.g. "/docs/api". Used for canonical and og:url. */
+  path: string;
+  /** Top-level section to mark as current in the navigation. */
+  section?: 'home' | 'docs' | 'stats';
+  ogTitle?: string;
+  ogDescription?: string;
+  noindex?: boolean;
+  /** Load the Flarelytics tracker. Off for pages such as 404 whose paths are arbitrary. */
+  track?: boolean;
+}
+
+const { title, description, path, section, ogTitle, ogDescription, noindex = false, track = true } = Astro.props;
+const url = new URL(path, 'https://flarelytics.dev').toString();
+const REPO = 'https://github.com/kalle-works/flarelytics';
+const current = (s: Props['section']) => (section === s ? 'page' : undefined);
+const favicon =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231c1917'/%3E%3Crect x='7' y='12' width='4' height='12' rx='1' fill='%23fbbf24'/%3E%3Crect x='14' y='8' width='4' height='16' rx='1' fill='%23fbbf24'/%3E%3Crect x='21' y='16' width='4' height='8' rx='1' fill='%23fbbf24'/%3E%3C/svg%3E";
+---
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{title}</title>
+  <meta name="description" content={description} />
+  {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
+  <meta property="og:title" content={ogTitle ?? title} />
+  <meta property="og:description" content={ogDescription ?? description} />
+  <meta property="og:url" content={url} />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://flarelytics.dev/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://flarelytics.dev/og.png" />
+  <meta name="theme-color" content="#fafaf9" />
+  <link rel="icon" type="image/svg+xml" href={favicon} />
+  <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
+  <link href="https://api.fontshare.com/v2/css?f[]=satoshi@700,900&display=swap" rel="stylesheet" />
+  <style is:inline set:html={siteCss}></style>
+  <slot name="head" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-nav">
+    <div class="container inner">
+      <a href="/" class="logo" aria-label="Flarelytics home">
+        <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect width="32" height="32" rx="6" fill="#1c1917" />
+          <rect x="7" y="12" width="4" height="12" rx="1" fill="#fbbf24" />
+          <rect x="14" y="8" width="4" height="16" rx="1" fill="#fbbf24" />
+          <rect x="21" y="16" width="4" height="8" rx="1" fill="#fbbf24" />
+        </svg>
+        flarelytics
+      </a>
+      <nav class="nav-links" aria-label="Main">
+        <a href="/docs/" aria-current={current('docs')}>Docs</a>
+        <a href="/stats" class="nav-secondary" aria-current={current('stats')}>Live stats</a>
+        <a href={REPO} class="nav-secondary">GitHub</a>
+        <a href="/docs/getting-started" class="btn btn-primary">Set up</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <slot />
+  </main>
+
+  <footer class="site-footer">
+    <div class="container inner">
+      <ul class="footer-links">
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="/stats">Live stats</a></li>
+        <li><a href={REPO}>GitHub</a></li>
+        <li><a href={`${REPO}/discussions`}>Discussions</a></li>
+        <li><a href={`${REPO}/issues/new?template=bug_report.md`}>Report a bug</a></li>
+      </ul>
+      <p>MIT licensed &middot; Built by <a href="https://kalle.works">kalle.works</a></p>
+    </div>
+  </footer>
+  <slot name="scripts" />
+  {track && <script defer is:inline src="https://analytics.flarelytics.dev/tracker.js"></script>}
+</body>
+</html>
