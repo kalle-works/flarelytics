@@ -1155,7 +1155,9 @@ function populateFunnelEventSelect(eventsData) {
   var previous = select.value;
   var names = {};
   rows(eventsData).forEach(function(row) {
-    if (row.event && !INTERNAL_EVENTS[row.event]) names[row.event] = true;
+    // Only names the worker accepts for event_name can be selected; it would
+    // answer 400 for anything else and the funnel would fail.
+    if (row.event && !INTERNAL_EVENTS[row.event] && isValidEventName(String(row.event))) names[row.event] = true;
   });
   var html = '<option value="">All events</option>';
   Object.keys(names).sort().forEach(function(name) {
@@ -1175,7 +1177,7 @@ function loadFunnel(eventName, tally) {
   var request = eventName
     ? guardedFetch(buildQueryUrl(WORKER, 'funnel-by-event', { period: period, site: site, filters: activeFilters, extra: { event_name: eventName } }), tally)
     : query('conversion-funnel', tally);
-  request.then(function(d) {
+  return request.then(function(d) {
     if (funnelGuard.isCurrent(gen)) renderFunnel(d);
   });
 }
@@ -1235,7 +1237,7 @@ function loadAll() {
     return queryCompare(q, tally).then(function(d) { return { q: q, d: d }; });
   }));
 
-  mainPromise.then(function(results) {
+  var mainDone = mainPromise.then(function(results) {
     // A period/site switch fired a newer load while this one was in flight:
     // discard these results so a slow, stale batch can't clobber the UI after
     // a faster, newer one already rendered.
@@ -1288,11 +1290,9 @@ function loadAll() {
     // selected so the dropdown label and the bars always agree.
     populateFunnelEventSelect(m['custom-events']);
     var selected = $('funnel-event-select').value;
-    if (selected) loadFunnel(selected, tally);
-    else {
-      funnelGuard.next();
-      renderFunnel(m['conversion-funnel']);
-    }
+    if (selected) return loadFunnel(selected, tally);
+    funnelGuard.next();
+    renderFunnel(m['conversion-funnel']);
   });
 
   comparePromise.then(function(results) {
@@ -1305,7 +1305,8 @@ function loadAll() {
     renderChange('[data-wow="visitors"]', cm['daily-unique-visitors'] == null ? null : computePeriodChange(rows(cm['daily-unique-visitors']), 'unique_visitors', days, now), days);
   });
 
-  Promise.all([mainPromise, comparePromise]).then(function() {
+  // The banner waits for the funnel request too, so a failed funnel is counted.
+  Promise.all([mainDone, comparePromise]).then(function() {
     if (!loadGuard.isCurrent(myGen)) return;
     if (tally.failed > 0) showBanner('Some panels failed to load. The rest of the page is current; use Refresh to try again.');
   });
