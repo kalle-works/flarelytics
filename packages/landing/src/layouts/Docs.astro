@@ -1,0 +1,127 @@
+---
+import Base from './Base.astro';
+
+export interface Props {
+  title: string;
+  description: string;
+  /** Route of this page, e.g. "/docs/api". Must match an entry in DOCS. */
+  path: string;
+  /** "On this page" links for the sidebar. */
+  toc: Array<{ href: string; label: string }>;
+  /** Show the "Was this page helpful?" prompt. */
+  feedback?: boolean;
+}
+
+const DOCS = [
+  { href: '/docs/getting-started', label: 'Getting Started', file: 'getting-started.astro' },
+  { href: '/docs/api', label: 'API Reference', file: 'api.astro' },
+  { href: '/docs/events', label: 'Events & Schema', file: 'events.astro' },
+  { href: '/docs/email-reports', label: 'Email Reports', file: 'email-reports.astro' },
+  { href: '/docs/playground/', label: 'Playground', file: 'playground.astro' },
+];
+
+const { title, description, path, toc, feedback = true } = Astro.props;
+const normalize = (p: string) => p.replace(/\/$/, '');
+const index = DOCS.findIndex((d) => normalize(d.href) === normalize(path));
+if (index === -1) throw new Error(`Docs layout: ${path} is not listed in DOCS`);
+const page = DOCS[index];
+const prev = DOCS[index - 1];
+const next = DOCS[index + 1];
+const editUrl = `https://github.com/kalle-works/flarelytics/edit/main/packages/landing/src/pages/docs/${page.file}`;
+---
+
+<Base title={`${title} — Flarelytics Docs`} description={description} path={path} section="docs">
+  <style is:inline slot="head">
+    .docs-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 3rem; padding: 2rem 0 1rem; align-items: start; }
+    .breadcrumb { padding: 1.25rem 0 0; font-family: var(--mono); font-size: 12px; color: var(--ink3); }
+    .breadcrumb a { color: var(--ink3); }
+    .breadcrumb a:hover { color: var(--accent-text); }
+    .breadcrumb span { margin: 0 0.4rem; }
+    .sidebar { position: sticky; top: 1.5rem; }
+    .sidebar-label { font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink3); margin-bottom: 0.75rem; }
+    .sidebar-label + nav + .sidebar-label { margin-top: 2rem; }
+    .sidebar nav a { display: block; font-family: var(--mono); font-size: 12px; color: var(--ink2); padding: 5px 0 5px 10px; border-left: 2px solid transparent; }
+    .sidebar nav a:hover { color: var(--ink); border-left-color: var(--border); }
+    .sidebar nav a[aria-current] { color: var(--accent-text); border-left-color: var(--accent); }
+    .content h1 { font-family: var(--display); font-size: 32px; font-weight: 900; letter-spacing: -0.03em; line-height: 1.15; margin-bottom: 0.5rem; margin-top: 1.5rem; }
+    .content h2 { font-family: var(--mono); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-text); margin-top: 2.5rem; margin-bottom: 1rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+    .content h3 { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--ink); margin-top: 1.5rem; margin-bottom: 0.5rem; }
+    .content p { color: var(--ink2); margin-bottom: 1rem; max-width: 70ch; }
+    .content ul { color: var(--ink2); padding-left: 1.25rem; margin-bottom: 1rem; }
+    .content ul li { margin-bottom: 0.25rem; }
+    .step { display: flex; gap: 1rem; margin-bottom: 0.5rem; }
+    .step-num { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--accent-text); background: var(--accent-light); border-radius: 20px; padding: 2px 8px; white-space: nowrap; align-self: flex-start; margin-top: 3px; }
+    .doc-feedback { margin-top: 3rem; padding: 1.5rem; border: 1px solid var(--border); border-radius: 6px; text-align: center; background: var(--card); }
+    .doc-feedback p { font-family: var(--mono); font-size: 12px; color: var(--ink2); margin-bottom: 0.75rem; }
+    .doc-feedback .actions { display: flex; gap: 0.75rem; justify-content: center; }
+    .doc-feedback button { font-family: var(--mono); font-size: 12px; padding: 6px 20px; min-height: 32px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--ink2); cursor: pointer; transition: border-color 120ms, color 120ms; }
+    .doc-feedback button:hover { border-color: var(--ink); color: var(--ink); }
+    .doc-pager { display: flex; justify-content: space-between; gap: 1.5rem; margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 12px; }
+    .doc-pager .prev { color: var(--ink3); }
+    .doc-pager .next { margin-left: auto; }
+    .doc-edit { margin-top: 1.5rem; text-align: right; }
+    .doc-edit a { font-family: var(--mono); font-size: 11px; color: var(--ink3); }
+    .doc-edit a:hover { color: var(--accent-text); }
+    @media (max-width: 720px) {
+      .docs-layout { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { display: none; }
+    }
+  </style>
+  <slot name="head" slot="head" />
+
+  <div class="container">
+    <div class="breadcrumb">
+      <a href="/">flarelytics</a><span>/</span><a href="/docs/">docs</a><span>/</span>{normalize(path).split('/').pop()}
+    </div>
+    <div class="docs-layout">
+      <aside class="sidebar">
+        <div class="sidebar-label">On this page</div>
+        <nav aria-label="On this page">
+          {toc.map((t) => <a href={t.href}>{t.label}</a>)}
+        </nav>
+        <div class="sidebar-label">Docs</div>
+        <nav aria-label="Docs">
+          {DOCS.map((d) => <a href={d.href} aria-current={d === page ? 'page' : undefined}>{d.label}</a>)}
+        </nav>
+      </aside>
+
+      <article class="content">
+        <slot />
+
+        {feedback && (
+          <div class="doc-feedback" id="doc-feedback">
+            <p>Was this page helpful?</p>
+            <div class="actions">
+              <button type="button" data-helpful="yes">Yes</button>
+              <button type="button" data-helpful="no">No</button>
+            </div>
+          </div>
+        )}
+
+        <nav class="doc-pager" aria-label="Previous and next page">
+          {prev && <a class="prev" href={prev.href}>&larr; {prev.label}</a>}
+          {next && <a class="next" href={next.href}>Next: {next.label} &rarr;</a>}
+        </nav>
+
+        <div class="doc-edit">
+          <a href={editUrl} target="_blank" rel="noopener">Edit this page on GitHub</a>
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <slot name="scripts" slot="scripts" />
+  {feedback && (
+    <script is:inline slot="scripts">
+      document.querySelectorAll('#doc-feedback [data-helpful]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          var box = document.getElementById('doc-feedback');
+          if (window.flarelytics) {
+            window.flarelytics.track('doc_feedback', { props: { page: location.pathname, helpful: button.dataset.helpful } });
+          }
+          box.innerHTML = '<p>Thanks for the feedback.</p>';
+        });
+      });
+    </script>
+  )}
+</Base>

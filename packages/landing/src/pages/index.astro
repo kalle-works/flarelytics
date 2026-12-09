@@ -1,386 +1,425 @@
 ---
-const features = [
-  { title: 'No cookies', desc: 'No consent banners needed. GDPR, CCPA, and PECR compliant by architecture.' },
-  { title: 'Under 2KB gzipped', desc: 'The tracking script is smaller than most cookie banners. Zero impact on page speed.' },
-  { title: '100% Cloudflare', desc: 'Workers + Analytics Engine. No databases, no servers, no third-party services.' },
-  { title: 'Real dashboard', desc: 'Traffic, referrers, countries, custom events, UTM tracking, conversion funnels.' },
-  { title: 'Email reports', desc: 'Weekly digests with traffic trends, top pages, and anomaly alerts.' },
-  { title: 'Custom events', desc: 'Track signups, purchases, clicks, or anything with flarelytics.track().' },
+import Base from '../layouts/Base.astro';
+import DashboardPreview from '../components/DashboardPreview.astro';
+
+const REPO = 'https://github.com/kalle-works/flarelytics';
+
+const events = [
+  {
+    name: 'pageview',
+    desc: 'Path, referrer host, UTM tags, country, device, browser and OS. Fires on load and on client-side route changes in single-page apps.',
+  },
+  {
+    name: 'outbound',
+    desc: 'Clicks on links to other sites, middle-clicks included. Your own subdomains count as internal.',
+  },
+  {
+    name: 'timing',
+    desc: 'Seconds on the page for each period it was visible. Switching tabs closes the period.',
+  },
+  {
+    name: 'scroll_depth',
+    desc: '25, 50, 75 and 100 percent milestones. Opt in with data-scroll-depth.',
+  },
+  {
+    name: 'custom',
+    desc: "Anything you send with flarelytics.track('signup', { props, value }). A numeric value feeds the revenue reports.",
+  },
+  {
+    name: 'bot_hit',
+    desc: 'Crawlers and automated clients. Kept out of your visitor numbers and reported on their own.',
+  },
 ];
 
-const comparisons = [
-  { feature: 'Privacy-first', flarelytics: true, ga: false, plausible: true, counterscale: true },
-  { feature: 'No cookies', flarelytics: true, ga: false, plausible: true, counterscale: true },
-  { feature: 'Self-hosted', flarelytics: true, ga: false, plausible: true, counterscale: true },
-  { feature: 'Runs on CF only', flarelytics: true, ga: false, plausible: false, counterscale: true },
-  { feature: 'Custom events', flarelytics: true, ga: true, plausible: true, counterscale: false },
-  { feature: 'Email reports', flarelytics: true, ga: true, plausible: true, counterscale: false },
-  { feature: 'Dashboard', flarelytics: true, ga: true, plausible: true, counterscale: true },
-  { feature: 'CSV export', flarelytics: false, ga: true, plausible: true, counterscale: false },
-  { feature: 'Open source', flarelytics: true, ga: false, plausible: true, counterscale: true },
-  { feature: 'Free tier', flarelytics: true, ga: true, plausible: false, counterscale: true },
+const stored = [
+  'Page path and referrer hostname',
+  'UTM tags and the properties you send',
+  'Country code from Cloudflare',
+  'Device type, browser and OS family',
+  'A 16-character visitor hash that changes every day',
+];
+
+const notStored = [
+  'IP addresses',
+  'User agents of human visitors',
+  'Cookies, localStorage or any other client storage',
+  'Any identifier that lasts past midnight UTC',
+];
+
+// Checked against vendor docs and source code in December 2026. Re-verify before changing a cell.
+const columns = ['Flarelytics', 'Google Analytics', 'Plausible', 'Counterscale'];
+const comparison: Array<{ feature: string; values: [string, string, string, string] }> = [
+  { feature: 'No cookies', values: ['Yes', 'No', 'Yes', 'Yes'] },
+  { feature: 'Open source', values: ['MIT', 'No', 'AGPL', 'MIT'] },
+  { feature: 'Self-hosted', values: ['Yes', 'No', 'Yes', 'Yes'] },
+  { feature: 'Runs only on Cloudflare', values: ['Yes', 'No', 'No', 'Yes'] },
+  { feature: 'Custom events', values: ['Yes', 'Yes', 'Yes', 'No'] },
+  { feature: 'Revenue values', values: ['Yes', 'Yes', 'Business plan', 'No'] },
+  { feature: 'Separate bot report', values: ['Yes', 'No', 'No', 'No'] },
+  { feature: 'Email reports', values: ['Yes', 'Yes', 'Yes', 'No'] },
+  { feature: 'CSV export', values: ['Yes', 'Yes', 'Yes', 'No'] },
+  { feature: 'Free to run', values: ['Yes', 'Yes', 'Self-hosted', 'Yes'] },
 ];
 ---
 
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Flarelytics — Privacy-first analytics for Cloudflare</title>
-  <meta name="description" content="Privacy-first web analytics that runs entirely on Cloudflare. No cookies, no external dependencies, 5-minute setup. Open source." />
-  <link rel="canonical" href="https://flarelytics.dev" />
-  <meta property="og:title" content="Flarelytics — Privacy-first analytics for Cloudflare" />
-  <meta property="og:description" content="No cookies, no external dependencies, 5-minute setup. Open source." />
-  <meta property="og:url" content="https://flarelytics.dev" />
-  <meta property="og:type" content="website" />
-  <meta property="og:image" content="https://flarelytics.dev/og.png" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="https://flarelytics.dev/og.png" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231c1917'/%3E%3Crect x='7' y='12' width='4' height='12' rx='1' fill='%23fbbf24'/%3E%3Crect x='14' y='8' width='4' height='16' rx='1' fill='%23fbbf24'/%3E%3Crect x='21' y='16' width='4' height='8' rx='1' fill='%23fbbf24'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
-  <link href="https://api.fontshare.com/v2/css?f[]=satoshi@700,900&display=swap" rel="stylesheet" />
-  <style is:inline>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: var(--font);
-      font-size: 16px;
-      background: var(--bg);
-      color: var(--ink);
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
+<Base
+  title="Flarelytics — Privacy-first analytics for Cloudflare"
+  description="Web analytics that runs in your own Cloudflare account. No cookies, no consent banner, no database to run. Open source, MIT licensed."
+  ogDescription="Web analytics that runs in your own Cloudflare account. No cookies, no database, open source."
+  path="/"
+  section="home"
+>
+  <style is:inline slot="head">
+    .section { padding-top: 72px; }
+    .section h2 {
+      font-family: var(--display);
+      font-size: 28px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+      max-width: 22ch;
     }
-    a { color: var(--accent-text); text-decoration: none; }
-    a:hover { color: var(--accent); }
-    .container { max-width: 880px; margin: 0 auto; padding: 0 1.5rem; }
-
-    /* Nav */
-    nav { padding: 1rem 0; border-bottom: 1px solid var(--border); }
-    nav .inner { display: flex; align-items: center; justify-content: space-between; }
-    .logo {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      font-family: var(--mono);
-      font-weight: 500;
-      font-size: 15px;
-      color: var(--ink);
-      text-decoration: none;
-      padding: 8px 0;
-    }
-    .logo-icon { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; }
-    .nav-links { display: flex; gap: 1.5rem; align-items: center; }
-    .nav-links a { font-family: var(--mono); font-size: 12px; color: var(--ink2); padding: 12px 0; }
-    .nav-links a:hover { color: var(--ink); }
-    .nav-links .btn-primary { color: white; }
-    .nav-links .btn-primary:hover { color: white; }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      min-height: 40px;
-      padding: 0 1.25rem;
-      border-radius: 6px;
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 600;
-      transition: all 120ms;
-      text-decoration: none;
-    }
-    .btn-primary { background: var(--ink); color: white; }
-    .btn-primary:hover { background: #292524; color: white; }
-    .btn-outline { border: 1px solid var(--border); color: var(--ink2); }
-    .btn-outline:hover { border-color: var(--ink); color: var(--ink); }
+    .lede { margin-top: 0.75rem; max-width: 62ch; color: var(--ink2); }
+    .lede code { color: var(--ink); }
 
     /* Hero */
-    .hero { padding: 5rem 0 4rem; text-align: center; }
+    .hero { padding-top: 72px; }
     .hero h1 {
       font-family: var(--display);
       font-size: 52px;
       font-weight: 900;
-      line-height: 1.1;
+      line-height: 1.06;
       letter-spacing: -0.035em;
+      max-width: 19ch;
       text-wrap: balance;
-      max-width: 700px;
-      margin: 0 auto;
     }
-    .hero h1 span {
-      background: linear-gradient(135deg, var(--accent), var(--accent2));
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+      gap: 40px;
+      margin-top: 28px;
+      align-items: start;
     }
-    .hero p { margin: 1.25rem auto 0; max-width: 520px; font-size: 16px; color: var(--ink2); }
-    .hero-badges { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
-    .badge {
-      display: inline-block;
-      font-family: var(--mono);
-      font-size: 10px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      background: var(--accent-light);
-      color: #92400e;
-      padding: 4px 10px;
-      border-radius: 20px;
-    }
-    .hero-actions { margin-top: 2rem; display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
-
-    /* Code block */
-    .code-block { margin: 3rem auto; max-width: 580px; background: #1c1917; border-radius: 6px; overflow: hidden; text-align: left; }
-    .code-header { padding: 0.5rem 1rem; background: #292524; display: flex; align-items: center; gap: 0.5rem; }
-    .code-dot { width: 10px; height: 10px; border-radius: 50%; }
-    .code-body { padding: 1rem 1.25rem; font-family: var(--mono); font-size: 0.8125rem; line-height: 1.8; color: #d6d3d1; overflow-x: auto; }
-    .code-comment { color: #78716c; }
-    .code-string { color: #fbbf24; }
-    .code-cmd { color: #d6d3d1; }
-
-    /* Features */
-    .features { padding: 56px 0; }
-    .features h2 { text-align: center; font-family: var(--display); font-size: 28px; font-weight: 700; margin-bottom: 2.5rem; text-wrap: balance; }
-    .feature-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .feature-card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 16px 20px;
-      transition: box-shadow 120ms, border-color 120ms;
-    }
-    .feature-card:hover { border-color: #d6d3d1; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
-    .feature-title {
+    .hero-copy p { color: var(--ink2); max-width: 44ch; }
+    .hero-actions { margin-top: 24px; display: flex; gap: 10px; flex-wrap: wrap; }
+    .hero-facts {
+      margin-top: 24px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 16px;
+      list-style: none;
       font-family: var(--mono);
       font-size: 12px;
+      color: var(--ink3);
+    }
+    .hero .code-block { margin: 0; }
+    .hero .code-body { font-size: 12px; }
+
+    /* Dashboard preview */
+    .preview-caption {
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink3);
+    }
+
+    /* Event spec */
+    .spec { margin-top: 28px; border-top: 1px solid var(--ink); }
+    .spec-row {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr);
+      gap: 24px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .spec-row dt { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--ink); padding-top: 1px; }
+    .spec-row dd { color: var(--ink2); font-size: 15px; max-width: 62ch; }
+    .spec-foot { margin-top: 16px; font-size: 15px; color: var(--ink2); }
+
+    /* Privacy */
+    .privacy-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 24px;
+      margin-top: 28px;
+    }
+    .ledger { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 16px 20px; }
+    .ledger h3 {
+      font-family: var(--mono);
+      font-size: 10px;
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.05em;
-      color: var(--accent-text);
-      margin-bottom: 6px;
+      color: var(--ink3);
+      margin-bottom: 8px;
     }
-    .feature-desc { font-size: 15px; color: var(--ink2); line-height: 1.5; }
+    .ledger ul { list-style: none; }
+    .ledger li {
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border-light);
+      font-size: 15px;
+      color: var(--ink2);
+      display: flex;
+      gap: 10px;
+      align-items: baseline;
+    }
+    .ledger li:last-child { border-bottom: none; }
+    .ledger li::before {
+      content: '';
+      flex: none;
+      width: 6px;
+      height: 6px;
+      border-radius: 1px;
+      transform: translateY(-2px);
+      background: var(--accent);
+    }
+    .ledger.never li::before { background: transparent; box-shadow: inset 0 0 0 1px var(--ink3); }
+    .privacy .code-block { margin-top: 24px; }
+
+    /* Setup steps */
+    .steps { margin-top: 28px; list-style: none; counter-reset: step; }
+    .step {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr);
+      gap: 24px;
+      padding: 20px 0;
+      border-top: 1px solid var(--border);
+      counter-increment: step;
+    }
+    .step:first-child { border-top-color: var(--ink); }
+    .step-head { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--ink); }
+    .step-head::before { content: counter(step) '. '; color: var(--accent-text); }
+    .step-head p { font-family: var(--font); font-weight: 400; font-size: 14px; color: var(--ink3); margin-top: 4px; }
+    .step .code-block { margin: 0; }
+    .setup-foot { margin-top: 4px; font-size: 15px; color: var(--ink2); }
 
     /* Comparison */
-    .comparison { padding: 48px 0; }
-    .comparison h2 { text-align: center; font-family: var(--display); font-size: 28px; font-weight: 700; margin-bottom: 2.5rem; text-wrap: balance; }
-    .cmp-table { width: 100%; border-collapse: collapse; font-size: 15px; background: var(--card); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-    .cmp-table thead th {
-      padding: 0.75rem 1rem;
-      text-align: center;
+    .table-wrap { margin-top: 28px; overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
+    .cmp { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-numeric: tabular-nums; }
+    .cmp th, .cmp td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    .cmp thead th {
       font-family: var(--mono);
       font-size: 10px;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--ink3);
-      border-bottom: 2px solid var(--border);
+      padding-top: 12px;
+      padding-bottom: 10px;
     }
-    .cmp-table thead th:first-child { text-align: left; }
-    .cmp-table tbody td {
-      padding: 0.625rem 1rem;
-      text-align: center;
-      border-bottom: 1px solid var(--border);
-      color: var(--ink2);
-      font-variant-numeric: tabular-nums;
-    }
-    .cmp-table tbody td:first-child { text-align: left; font-weight: 500; color: var(--ink); }
-    .cmp-table tbody tr:last-child td { border-bottom: none; }
-    .cmp-yes { color: var(--green); font-weight: 600; }
-    .cmp-no { color: var(--red); }
-    .cmp-highlight { background: var(--accent-light); }
+    .cmp tbody th { font-weight: 500; color: var(--ink); }
+    .cmp tbody tr:last-child > * { border-bottom: none; }
+    .cmp td { font-family: var(--mono); font-size: 13px; color: var(--ink); }
+    .cmp td.no { color: var(--ink3); }
+    .cmp .ours { background: var(--accent-light); }
+    .cmp thead .ours { color: var(--badge-text); }
+    .cmp-note { margin-top: 10px; font-family: var(--mono); font-size: 12px; color: var(--ink3); }
 
-    /* Privacy */
-    .privacy { padding: 56px 0; text-align: center; }
-    .privacy h2 { font-family: var(--display); font-size: 28px; font-weight: 700; margin-bottom: 1rem; text-wrap: balance; }
-    .privacy p { max-width: 580px; margin: 0 auto; color: var(--ink2); font-size: 16px; }
-    .privacy-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-width: 580px; margin: 2rem auto 0; text-align: left; }
-    .privacy-item {
+    /* Closing */
+    .closing {
+      margin-top: 72px;
+      padding: 32px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 1rem 1.25rem;
-      transition: box-shadow 120ms, border-color 120ms;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 24px;
+      align-items: end;
     }
-    .privacy-item:hover { border-color: #d6d3d1; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
-    .privacy-label {
-      font-family: var(--mono);
-      font-size: 10px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--ink3);
-      margin-bottom: 4px;
-    }
-    .privacy-value { font-family: var(--mono); font-weight: 600; font-size: 15px; }
+    .closing h2 { font-family: var(--display); font-size: 28px; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; max-width: 20ch; }
+    .closing p { margin-top: 8px; color: var(--ink2); max-width: 52ch; }
+    .closing-actions { display: flex; flex-direction: column; gap: 10px; align-items: flex-end; }
+    .closing-actions a:not(.btn) { font-family: var(--mono); font-size: 12px; padding: 6px 0; }
 
-    /* CTA */
-    .cta { padding: 48px 0; text-align: center; }
-    .cta h2 { font-family: var(--display); font-size: 28px; font-weight: 700; margin-bottom: 0.5rem; text-wrap: balance; }
-    .cta p { color: var(--ink2); margin-bottom: 1.5rem; }
-
-    /* Footer */
-    footer { padding: 2rem 0; border-top: 1px solid var(--border); text-align: center; }
-    footer p { font-family: var(--mono); font-size: 12px; color: var(--ink3); }
-    footer a { color: var(--accent); padding: 8px 0; display: inline-block; }
-    footer a:hover { color: var(--accent2); }
-
-    @media (max-width: 640px) {
+    @media (max-width: 760px) {
+      .hero { padding-top: 48px; }
       .hero h1 { font-size: 36px; }
-      .feature-grid { grid-template-columns: 1fr; }
-      .privacy-grid { grid-template-columns: 1fr; }
-      .cmp-table { font-size: 12px; }
-      .cmp-table thead th, .cmp-table tbody td { padding: 0.5rem; }
-      .nav-links a:not(.btn-primary) { display: none; }
+      .hero-grid, .privacy-grid { grid-template-columns: 1fr; }
+      .section { padding-top: 56px; }
+      .spec-row, .step { grid-template-columns: 1fr; gap: 6px; }
+      .step { gap: 12px; }
+      .closing { grid-template-columns: 1fr; padding: 24px; }
+      .closing-actions { align-items: flex-start; }
     }
   </style>
-</head>
-<body style="--font:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--display:'Satoshi',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--mono:'SF Mono','Fira Code','Menlo',monospace;--ink:#1c1917;--ink2:#57534e;--ink3:#78716c;--bg:#fafaf9;--card:#ffffff;--border:#e7e5e4;--accent:#dc6b14;--accent2:#b45309;--accent-text:#b45309;--accent-light:#fffbeb;--green:#16a34a;--red:#dc2626;">
-  <!-- Nav -->
-  <nav>
-    <div class="container inner">
-      <a href="/" class="logo">
-        <div class="logo-icon">
-          <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
-            <rect width="32" height="32" rx="6" fill="#1c1917"/>
-            <rect x="7" y="12" width="4" height="12" rx="1" fill="#fbbf24"/>
-            <rect x="14" y="8" width="4" height="16" rx="1" fill="#fbbf24"/>
-            <rect x="21" y="16" width="4" height="8" rx="1" fill="#fbbf24"/>
-          </svg>
+
+  <section class="hero container" aria-labelledby="hero-title">
+    <h1 id="hero-title">Analytics that runs in your own Cloudflare account</h1>
+    <div class="hero-grid">
+      <div class="hero-copy">
+        <p>
+          One Worker writes pageviews and events to Workers Analytics Engine. It sets no cookies, needs
+          no consent banner, and has no database or server to keep alive. The tracking script is under 2&nbsp;KB.
+        </p>
+        <div class="hero-actions">
+          <a href="/docs/getting-started" class="btn btn-primary">Read the setup guide</a>
+          <a href={REPO} class="btn btn-outline">View on GitHub</a>
         </div>
-        flarelytics
-      </a>
-      <div class="nav-links">
-        <a href="https://github.com/kalle-works/flarelytics">GitHub</a>
-        <a href="/docs/">Docs</a>
-        <a href="/stats">Stats</a>
-        <a href="https://github.com/kalle-works/flarelytics" class="btn btn-primary">Get Started</a>
+        <ul class="hero-facts" aria-label="At a glance">
+          <li>MIT licensed</li>
+          <li>Workers + Analytics Engine</li>
+        </ul>
       </div>
-    </div>
-  </nav>
-
-  <!-- Hero -->
-  <section class="hero container">
-    <h1>Privacy-first analytics for <span>Cloudflare</span></h1>
-    <p>No cookies. No external dependencies. Runs entirely on Cloudflare Workers. Deploy in 5 minutes. Open source.</p>
-    <div class="hero-badges">
-      <span class="badge">MIT Licensed</span>
-      <span class="badge">Open Source</span>
-      <span class="badge">Under 2KB Script</span>
-    </div>
-    <div class="hero-actions">
-      <a href="https://github.com/kalle-works/flarelytics" class="btn btn-primary">View on GitHub</a>
-      <a href="#quickstart" class="btn btn-outline">Quick Start</a>
-    </div>
-  </section>
-
-  <!-- Quick Start -->
-  <section id="quickstart" class="container">
-    <div class="code-block">
-      <div class="code-header">
-        <div class="code-dot" style="background:#dc2626;"></div>
-        <div class="code-dot" style="background:#dc6b14;"></div>
-        <div class="code-dot" style="background:#16a34a;"></div>
-      </div>
-      <div class="code-body">
-        <div><span class="code-comment"># Clone and deploy</span></div>
-        <div><span class="code-cmd">git clone https://github.com/kalle-works/flarelytics</span></div>
-        <div><span class="code-cmd">cd flarelytics/packages/worker</span></div>
-        <div><span class="code-cmd">npx wrangler deploy</span></div>
-        <div>&nbsp;</div>
-        <div><span class="code-comment"># Add to your site</span></div>
-        <div><span class="code-string">&lt;script defer src="https://your-worker.workers.dev/tracker.js"&gt;&lt;/script&gt;</span></div>
-        <div>&nbsp;</div>
-        <div><span class="code-comment"># Track custom events</span></div>
-        <div><span class="code-cmd">flarelytics.track(<span class="code-string">'signup'</span>, {"{"} props: {"{"} plan: <span class="code-string">'pro'</span> {"}"} {"}"})</span></div>
+      <div class="code-block">
+        <div class="code-header"><span class="code-label">your-site.html</span></div>
+        <div class="code-body">
+          <div class="code-comment">&lt;!-- the whole install, on your site --&gt;</div>
+          <div>&lt;script defer</div>
+          <div>&nbsp;&nbsp;src=<span class="code-string">"https://your-worker.workers.dev/tracker.js"</span>&gt;</div>
+          <div>&lt;/script&gt;</div>
+          <div>&nbsp;</div>
+          <div class="code-comment">// optional: your own events</div>
+          <div>flarelytics.track(<span class="code-string">'signup'</span>, {'{'}</div>
+          <div>&nbsp;&nbsp;props: {'{'} plan: <span class="code-string">'pro'</span> {'}'},</div>
+          <div>&nbsp;&nbsp;value: 49,</div>
+          <div>{'}'})</div>
+        </div>
       </div>
     </div>
   </section>
 
-  <!-- Features -->
-  <section class="features container">
-    <h2>Everything you need, nothing you don't</h2>
-    <div class="feature-grid">
-      {features.map((f) => (
-        <div class="feature-card">
-          <div class="feature-title">{f.title}</div>
-          <div class="feature-desc">{f.desc}</div>
+  <section class="section container" aria-labelledby="dashboard-title">
+    <h2 id="dashboard-title">A dashboard that reads straight from Analytics Engine</h2>
+    <p class="lede">
+      Traffic, sources, pages, countries, devices, campaigns, funnels and revenue, scoped per site.
+      Bot traffic gets its own numbers instead of quietly inflating yours.
+    </p>
+    <DashboardPreview />
+    <p class="preview-caption">Sample data. Built from the same components as the dashboard.</p>
+  </section>
+
+  <section class="section container" aria-labelledby="events-title">
+    <h2 id="events-title">What the tracker records</h2>
+    <p class="lede">
+      Everything below is on by default except scroll depth and your own events. Each event is one
+      row in Analytics Engine, and 41 predefined queries read them back through
+      <a href="/docs/api"><code>GET /query</code></a>.
+    </p>
+    <dl class="spec">
+      {events.map((e) => (
+        <div class="spec-row">
+          <dt>{e.name}</dt>
+          <dd>{e.desc}</dd>
         </div>
       ))}
-    </div>
+    </dl>
+    <p class="spec-foot">
+      The tracker stays quiet on <code>localhost</code> and <code>file:</code> pages, so local development
+      doesn't land in production numbers. <a href="/docs/events">Event reference</a>
+    </p>
   </section>
 
-  <!-- Privacy -->
-  <section class="privacy container">
-    <h2>Privacy by architecture, not policy</h2>
-    <p>No cookies, no fingerprinting, and IP addresses are never stored. Visitors are counted via a salted hash that rotates daily — it can't be linked across days or across sites.</p>
+  <section class="section privacy container" aria-labelledby="privacy-title">
+    <h2 id="privacy-title">Privacy is built into the architecture</h2>
+    <p class="lede">
+      Unique visitors are counted with a hash of the IP address, user agent, site and date, keyed by a
+      secret only your Worker knows. The date and site are both part of the input, so tomorrow's hash
+      can't be matched to today's, and the same visitor gets a different hash on each of your sites.
+    </p>
     <div class="privacy-grid">
-      <div class="privacy-item">
-        <div class="privacy-label">Cookies</div>
-        <div class="privacy-value" style="color:var(--green);">None</div>
+      <div class="ledger">
+        <h3>Stored per event</h3>
+        <ul>{stored.map((s) => <li>{s}</li>)}</ul>
       </div>
-      <div class="privacy-item">
-        <div class="privacy-label">IP addresses</div>
-        <div class="privacy-value" style="color:var(--green);">Never stored</div>
+      <div class="ledger never">
+        <h3>Never stored</h3>
+        <ul>{notStored.map((s) => <li>{s}</li>)}</ul>
       </div>
-      <div class="privacy-item">
-        <div class="privacy-label">Visitor tracking</div>
-        <div class="privacy-value">Daily hash, resets at midnight</div>
-      </div>
-      <div class="privacy-item">
-        <div class="privacy-label">GDPR compliant</div>
-        <div class="privacy-value" style="color:var(--green);">By default</div>
+    </div>
+    <div class="code-block">
+      <div class="code-header"><span class="code-label">worker/src/track.ts</span></div>
+      <div class="code-body">
+        <div class="code-comment">// visitor hash, recomputed on every request</div>
+        <div>HMAC-SHA256(VISITOR_SALT, ip + ua + site + <span class="code-string">utcDate</span>)</div>
+        <div>&nbsp;&nbsp;.slice(<span class="code-string">0</span>, <span class="code-string">16</span>) <span class="code-comment">// 64 bits, hex</span></div>
       </div>
     </div>
   </section>
 
-  <!-- Comparison -->
-  <section class="comparison container">
-    <h2>How Flarelytics compares</h2>
-    <div style="overflow-x:auto;">
-      <table class="cmp-table">
+  <section class="section container" id="setup" aria-labelledby="setup-title">
+    <h2 id="setup-title">Set up in three steps</h2>
+    <p class="lede">
+      You need a Cloudflare account and Node.js. For a guided setup, run <code>bash setup.sh</code> in
+      <code>packages/worker</code>. It asks for each value and does the rest.
+    </p>
+    <ol class="steps">
+      <li class="step">
+        <div class="step-head">Deploy the Worker<p>Set your account_id and ALLOWED_ORIGINS in wrangler.toml first.</p></div>
+        <div class="code-block">
+          <div class="code-body">
+            <div>git clone {REPO}.git</div>
+            <div>cd flarelytics &amp;&amp; npm install</div>
+            <div>cd packages/worker</div>
+            <div>npm run deploy <span class="code-comment"># builds the tracker, then wrangler deploy</span></div>
+          </div>
+        </div>
+      </li>
+      <li class="step">
+        <div class="step-head">Add the secrets<p>The API token needs Analytics Engine read access.</p></div>
+        <div class="code-block">
+          <div class="code-body">
+            <div>npx wrangler secret put QUERY_API_KEY</div>
+            <div>npx wrangler secret put CF_API_TOKEN</div>
+            <div>npx wrangler secret put CF_ACCOUNT_ID</div>
+            <div>npx wrangler secret put VISITOR_SALT</div>
+          </div>
+        </div>
+      </li>
+      <li class="step">
+        <div class="step-head">Add the script<p>The Worker serves a tracker already pointed at itself.</p></div>
+        <div class="code-block">
+          <div class="code-body">
+            <div>&lt;script defer src=<span class="code-string">"https://your-worker.workers.dev/tracker.js"</span>&gt;&lt;/script&gt;</div>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <p class="setup-foot">
+      Prefer npm? <code>npm install @flarelytics/tracker</code> works too.
+      <a href="/docs/getting-started">Full setup guide</a>
+    </p>
+  </section>
+
+  <section class="section container" aria-labelledby="compare-title">
+    <h2 id="compare-title">How it compares</h2>
+    <div class="table-wrap">
+      <table class="cmp">
         <thead>
           <tr>
-            <th>Feature</th>
-            <th class="cmp-highlight">Flarelytics</th>
-            <th>Google Analytics</th>
-            <th>Plausible</th>
-            <th>Counterscale</th>
+            <th scope="col"><span class="visually-hidden">Feature</span></th>
+            {columns.map((c, i) => <th scope="col" class={i === 0 ? 'ours' : undefined}>{c}</th>)}
           </tr>
         </thead>
         <tbody>
-          {comparisons.map((row) => {
-            const fl = row.flarelytics;
-            const ga = row.ga;
-            const pl = row.plausible;
-            const cs = row.counterscale;
-            return (
-              <tr>
-                <td>{row.feature}</td>
-                <td class="cmp-highlight">{fl && <span class="cmp-yes">Yes</span>}{!fl && <span class="cmp-no">No</span>}</td>
-                <td>{ga && <span class="cmp-yes">Yes</span>}{!ga && <span class="cmp-no">No</span>}</td>
-                <td>{pl && <span class="cmp-yes">Yes</span>}{!pl && <span class="cmp-no">No</span>}</td>
-                <td>{cs && <span class="cmp-yes">Yes</span>}{!cs && <span class="cmp-no">No</span>}</td>
-              </tr>
-            );
-          })}
+          {comparison.map((row) => (
+            <tr>
+              <th scope="row">{row.feature}</th>
+              {row.values.map((v, i) => (
+                <td class:list={[{ ours: i === 0, no: v === 'No' }]}>{v}</td>
+              ))}
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
+    <p class="cmp-note">Plausible covers the hosted service and Community Edition; revenue goals are hosted-only. Checked December 2026.</p>
   </section>
 
-  <!-- CTA -->
-  <section class="cta container">
-    <h2>Deploy analytics in 5 minutes</h2>
-    <p>One git clone, one wrangler deploy, one script tag. That's it.</p>
-    <a href="https://github.com/kalle-works/flarelytics" class="btn btn-primary" style="font-size:14px;padding:0 2rem;min-height:48px;">Get Started on GitHub</a>
-  </section>
-
-  <!-- Footer -->
-  <footer>
-    <div class="container">
-      <p>
-        <a href="https://github.com/kalle-works/flarelytics">GitHub</a> &middot;
-        <a href="https://github.com/kalle-works/flarelytics/discussions">Discussions</a> &middot;
-        <a href="https://github.com/kalle-works/flarelytics/issues/new?template=bug_report.md">Report a bug</a>
-      </p>
-    </div>
-  </footer>
-  <script defer src="https://analytics.flarelytics.dev/tracker.js"></script>
-</body>
-</html>
+  <div class="container">
+    <section class="closing" aria-labelledby="closing-title">
+      <div>
+        <h2 id="closing-title">Your analytics, on your Cloudflare bill</h2>
+        <p>
+          Analytics Engine and Workers have free allowances that cover most small sites. You keep the data,
+          the code and the Worker.
+        </p>
+      </div>
+      <div class="closing-actions">
+        <a href="/docs/getting-started" class="btn btn-primary btn-lg">Read the setup guide</a>
+        <a href="/stats">See this site's live stats</a>
+      </div>
+    </section>
+  </div>
+</Base>

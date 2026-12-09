@@ -1,0 +1,239 @@
+---
+// A static excerpt of the dashboard rendered with the DESIGN.md data components.
+// The numbers are generated, deterministically, so every build looks the same.
+
+const DAYS = 30;
+const END = Date.UTC(2026, 10, 30); // 30 Nov 2026
+
+// Small seeded PRNG (mulberry32) so the sample series is stable across builds.
+function rng(seed: number) {
+  return () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const rand = rng(42);
+const days = Array.from({ length: DAYS }, (_, i) => {
+  const date = new Date(END - (DAYS - 1 - i) * 86400000);
+  const weekday = date.getUTCDay();
+  const weekend = weekday === 0 || weekday === 6;
+  const trend = 1 + i * 0.012;
+  const launch = i === 19 ? 1.9 : i === 20 ? 1.35 : 1;
+  const humans = Math.round((weekend ? 1050 : 1620) * trend * launch * (0.9 + rand() * 0.2));
+  const bots = Math.round(110 + rand() * 70);
+  return { date, humans, bots };
+});
+
+const pageviews = days.reduce((n, d) => n + d.humans, 0);
+const botHits = days.reduce((n, d) => n + d.bots, 0);
+const visitors = Math.round(pageviews * 0.41);
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+const kpis = [
+  { label: 'Pageviews', value: fmt(pageviews), delta: '+18%' },
+  { label: 'Unique visitors', value: fmt(visitors), delta: '+11%' },
+  { label: 'Avg. time on page', value: '1:42', delta: '+6%' },
+  { label: 'Bot hits', value: fmt(botHits), delta: 'excluded', muted: true },
+];
+
+// Chart geometry (SVG user units; the SVG stretches horizontally)
+const W = 600;
+const H = 150;
+const peak = Math.max(...days.map((d) => d.humans + d.bots));
+const yMax = Math.ceil(peak / 1000) * 1000;
+const slot = W / DAYS;
+const barW = slot * 0.62;
+const y = (v: number) => (v / yMax) * H;
+const gridValues = [yMax, yMax / 2];
+
+const shortDate = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const axisDates = [days[0].date, days[14].date, days[DAYS - 1].date].map(shortDate);
+
+const topPages = [
+  { label: '/', value: 9120 },
+  { label: '/blog/cloudflare-workers-cron', value: 6480 },
+  { label: '/pricing', value: 3915 },
+  { label: '/docs/install', value: 3102 },
+  { label: '/blog/sqlite-at-the-edge', value: 2264 },
+];
+const sources = [
+  { label: 'news.ycombinator.com', value: 5210 },
+  { label: 'google.com', value: 4380 },
+  { label: 'direct', value: 3960 },
+  { label: 'bsky.app', value: 1405 },
+  { label: 'github.com', value: 912 },
+];
+const lists = [
+  { title: 'Top pages', rows: topPages },
+  { title: 'Sources', rows: sources },
+];
+---
+
+<figure class="dash" aria-label="Sample Flarelytics dashboard">
+  <div class="dash-bar">
+    <span class="dash-site">example.com</span>
+    <span class="dash-periods" aria-hidden="true">
+      <span>7d</span><span class="on">30d</span><span>90d</span>
+    </span>
+  </div>
+
+  <dl class="dash-kpis">
+    {kpis.map((k) => (
+      <div class="dash-kpi">
+        <dt>{k.label}</dt>
+        <dd>
+          <span class="dash-kpi-value">{k.value}</span>
+          <span class:list={['dash-kpi-delta', { muted: k.muted }]}>{k.delta}</span>
+        </dd>
+      </div>
+    ))}
+  </dl>
+
+  <div class="dash-panel">
+    <div class="dash-panel-head">
+      <span class="dash-title">Traffic</span>
+      <span class="dash-legend">
+        <span><i class="sw sw-human"></i>Pageviews</span>
+        <span><i class="sw sw-bot"></i>Bots</span>
+      </span>
+    </div>
+    <div class="dash-chart">
+      <div class="dash-gridlabels" aria-hidden="true">
+        {gridValues.map((v) => (
+          <span style={`top:${((1 - v / yMax) * 100).toFixed(2)}%`}>{fmt(v)}</span>
+        ))}
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img"
+        aria-label={`Daily pageviews over 30 days, peaking at ${fmt(Math.max(...days.map((d) => d.humans)))}. Bot hits shown separately.`}>
+        {gridValues.map((v) => (
+          <line x1="0" x2={W} y1={H - y(v)} y2={H - y(v)} class="grid" />
+        ))}
+        <line x1="0" x2={W} y1={H} y2={H} class="base" />
+        {days.map((d, i) => {
+          const x = i * slot + (slot - barW) / 2;
+          return (
+            <g>
+              <rect x={x} y={H - y(d.bots)} width={barW} height={y(d.bots)} class="bar-bot" />
+              <rect x={x} y={H - y(d.bots) - y(d.humans)} width={barW} height={y(d.humans) - 1} class="bar-human" />
+            </g>
+          );
+        })}
+      </svg>
+      <div class="dash-axis" aria-hidden="true">
+        {axisDates.map((d) => <span>{d}</span>)}
+      </div>
+    </div>
+  </div>
+
+  <div class="dash-lists">
+    {lists.map((list) => {
+      const max = list.rows[0].value;
+      return (
+        <div class="dash-panel">
+          <span class="dash-title">{list.title}</span>
+          <ul class="dash-rows">
+            {list.rows.map((r) => (
+              <li>
+                <span class="dash-row-label">{r.label}</span>
+                <span class="dash-row-value">{fmt(r.value)}</span>
+                <span class="dash-track" aria-hidden="true"><span style={`width:${((r.value / max) * 100).toFixed(1)}%`}></span></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    })}
+  </div>
+</figure>
+
+<style>
+  .dash {
+    margin-top: 28px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 12px;
+    box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04), 0 12px 32px -12px rgba(28, 25, 23, 0.14);
+  }
+  .dash-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 2px 4px 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .dash-site { color: var(--ink); font-weight: 600; }
+  .dash-periods { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--card); }
+  .dash-periods span { padding: 3px 9px; color: var(--ink3); }
+  .dash-periods span + span { border-left: 1px solid var(--border); }
+  .dash-periods .on { background: var(--ink); color: #fff; }
+
+  .dash-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .dash-kpi, .dash-panel { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; }
+  .dash-kpi dt, .dash-title {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink3);
+  }
+  .dash-kpi dd { margin-top: 6px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .dash-kpi-value { font-family: var(--mono); font-size: 22px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .dash-kpi-delta { font-family: var(--mono); font-size: 11px; color: var(--green); }
+  .dash-kpi-delta.muted { color: var(--ink3); }
+
+  .dash-panel { margin-top: 8px; }
+  .dash-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .dash-legend { display: flex; gap: 14px; font-family: var(--mono); font-size: 11px; color: var(--ink2); }
+  .dash-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .sw-human { background: var(--accent); }
+  .sw-bot { background: var(--data-muted); }
+
+  .dash-chart { position: relative; margin-top: 14px; padding-left: 44px; }
+  .dash-chart svg { display: block; width: 100%; height: 150px; overflow: visible; }
+  .grid { stroke: var(--border); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+  .base { stroke: var(--border); vector-effect: non-scaling-stroke; }
+  .bar-human { fill: var(--accent); }
+  .bar-bot { fill: var(--data-muted); }
+  .dash-gridlabels { position: absolute; left: 0; top: 0; height: 150px; width: 40px; }
+  .dash-gridlabels span {
+    position: absolute;
+    right: 0;
+    transform: translateY(-50%);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--ink3);
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-axis { display: flex; justify-content: space-between; margin-top: 6px; font-family: var(--mono); font-size: 10px; color: var(--ink3); }
+
+  .dash-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .dash-rows { list-style: none; margin-top: 8px; }
+  .dash-rows li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    padding: 6px 0;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .dash-row-label { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dash-row-value { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .dash-track { grid-column: 1 / -1; height: 4px; background: var(--border-light); border-radius: 2px; overflow: hidden; }
+  .dash-track span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+
+  @media (max-width: 760px) {
+    .dash { padding: 8px; }
+    .dash-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dash-lists { grid-template-columns: 1fr; }
+    .dash-kpi-value { font-size: 18px; }
+    .dash-chart svg, .dash-gridlabels { height: 120px; }
+  }
+</style>

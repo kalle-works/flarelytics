@@ -1,51 +1,22 @@
 ---
+import Base from '../layouts/Base.astro';
 ---
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>404 — Flarelytics</title>
-  <style>
-    :root {
-      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      --mono: 'SF Mono', 'Fira Code', 'Menlo', monospace;
-      --ink: #1c1917;
-      --ink-muted: #78716c;
-      --surface: #fafaf9;
-      --accent: #dc6b14;
-      --accent-text: #b45309;
-    }
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: var(--font);
-      background: var(--surface);
-      color: var(--ink);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      text-align: center;
-      padding: 2rem;
-    }
-    .code { font-family: var(--mono); font-size: 4rem; font-weight: 900; color: var(--ink-muted); }
-    .msg { font-size: 1rem; color: var(--ink-muted); margin: 1rem 0 2rem; }
-    a {
-      font-family: var(--mono);
-      font-size: 0.8125rem;
-      color: var(--accent-text);
-      text-decoration: none;
-    }
-    a:hover { text-decoration: underline; }
+
+<Base title="Page not found — Flarelytics" description="This page doesn't exist." path="/404" noindex>
+  <style is:inline slot="head">
+    .not-found { padding: 6rem 0 3rem; }
+    .not-found .code { font-family: var(--mono); font-size: 12px; color: var(--ink3); }
+    .not-found h1 { font-family: var(--display); font-size: 36px; font-weight: 900; letter-spacing: -0.03em; margin-top: 0.5rem; }
+    .not-found p { margin-top: 0.75rem; color: var(--ink2); max-width: 52ch; }
+    .not-found .actions { margin-top: 1.5rem; display: flex; gap: 10px; flex-wrap: wrap; }
   </style>
-</head>
-<body>
-  <div>
-    <div class="code">404</div>
-    <p class="msg">Page not found.</p>
-    <a href="/">Back to flarelytics.dev</a>
-    &nbsp;&middot;&nbsp;
-    <a href="https://github.com/kalle-works/flarelytics">GitHub</a>
-  </div>
-</body>
-</html>
+  <section class="container not-found">
+    <p class="code">404</p>
+    <h1>This page doesn't exist</h1>
+    <p>The link may be old, or the page moved into the docs.</p>
+    <div class="actions">
+      <a href="/" class="btn btn-primary">Back to the front page</a>
+      <a href="/docs/" class="btn btn-outline">Browse the docs</a>
+    </div>
+  </section>
+</Base>
