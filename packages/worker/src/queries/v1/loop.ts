@@ -58,10 +58,11 @@ export const ENGAGED_SCROLL_THRESHOLD = 75;
 // (referrer_domain). Mirrors what parseReferrer in src/referrer/index.ts
 // recognizes, plus a short list of common social/aggregator hosts that lack
 // path-extractable post IDs. Keep in sync with the parser when adding new
-// social platforms.
+// social platforms. Listed bare: the www./m./l./lm. forms platforms send
+// referrers from are matched via SOCIAL_REFERRER_HOST_VARIANTS.
 export const SOCIAL_REFERRER_HOSTS: readonly string[] = [
   'bsky.app',
-  'facebook.com', 'm.facebook.com', 'l.facebook.com',
+  'facebook.com',
   'news.ycombinator.com',
   'reddit.com', 'old.reddit.com', 'new.reddit.com',
   't.co',
@@ -70,6 +71,20 @@ export const SOCIAL_REFERRER_HOSTS: readonly string[] = [
   'linkedin.com', 'lnkd.in',
   'threads.net',
 ];
+
+// Subdomain prefixes social platforms send referrers from: www.reddit.com,
+// m.facebook.com (mobile), l.facebook.com and lm.facebook.com (link shims).
+const SOCIAL_HOST_PREFIXES: readonly string[] = ['', 'www.', 'm.', 'l.', 'lm.'];
+
+/**
+ * Every referrer_domain value that counts as social inbound: each bare host
+ * in SOCIAL_REFERRER_HOSTS under each prefix. Expanded here instead of
+ * normalized in SQL, so the match stays a plain IN list over blob6 and also
+ * covers rows already stored with the prefix.
+ */
+export const SOCIAL_REFERRER_HOST_VARIANTS: readonly string[] = SOCIAL_REFERRER_HOSTS.flatMap(
+  (host) => SOCIAL_HOST_PREFIXES.map((prefix) => prefix + host),
+);
 
 // Platform names that parseReferrer emits when it recognizes a share-target
 // URL. Anything else lands as 'other' (in the dual-emit fallback) or '' (when
@@ -106,7 +121,7 @@ export function buildLoopSql(period: string, site: string, ds: LoopDatasets): Lo
   const siteFilter = `blob2 = '${site}'`;
   const hashNotEmpty = `blob3 != ''`;
   const sharePlatformIn = `blob4 IN (${sqlList(RECOGNIZED_SHARE_PLATFORMS)})`;
-  const socialHostIn = `blob6 IN (${sqlList(SOCIAL_REFERRER_HOSTS)})`;
+  const socialHostIn = `blob6 IN (${sqlList(SOCIAL_REFERRER_HOST_VARIANTS)})`;
 
   return {
     sharesPerArticle: `

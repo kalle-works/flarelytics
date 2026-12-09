@@ -55,6 +55,12 @@ describe('buildLoopSql', () => {
     }
   });
 
+  it('social-inbound total also counts the www./mobile/link-shim hosts platforms send referrers from', () => {
+    for (const host of ['www.facebook.com', 'm.facebook.com', 'l.facebook.com', 'lm.facebook.com', 'www.reddit.com', 'www.linkedin.com']) {
+      expect(sql.socialInboundTotal).toContain(`'${host}'`);
+    }
+  });
+
   it('share queries filter to recognized share-target platforms only', () => {
     expect(sql.sharesPerArticle).toContain('blob4 IN');
     expect(sql.sharesTotal).toContain('blob4 IN');
