@@ -502,7 +502,8 @@ describe('POST /track — Phase 0.5 dual-emit (Kiiru only)', () => {
     expect(env.BOT_EVENTS.writeDataPoint).not.toHaveBeenCalled();
   });
 
-  it('legacy write still succeeds when v1 emit throws (failsafe)', async () => {
+  it('legacy write still succeeds when v1 emit throws (failsafe), and the failed v1 write is logged', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = makeEnv({
       PAGEVIEW_EVENTS: { writeDataPoint: vi.fn(() => { throw new Error('AE down'); }) },
     });
@@ -515,6 +516,9 @@ describe('POST /track — Phase 0.5 dual-emit (Kiiru only)', () => {
     expect(res.status).toBe(204);
     expect(env.ANALYTICS.writeDataPoint).toHaveBeenCalledTimes(1);
     await settle(); // v1 throw is swallowed inside waitUntil — must not reject
+    // The emit helper swallows the AE error; the failure must still reach the logs.
+    expect(log.mock.calls.some(([line]) => /\[track\] v1 dual-emit failed: pageview_v1 .*site=kiiru\.fi/.test(String(line)))).toBe(true);
+    log.mockRestore();
   });
 
   it('v1 emit still runs when legacy write throws (forward-compat)', async () => {

@@ -18,6 +18,7 @@ import { deviceType, browserName, osName } from './ua';
 import { corsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
 import { timingSafeEqual, hmacSha256 } from './auth/crypto';
+import { bareHostname } from './hostname';
 
 // Phase 0.5 dual-emit allowlist. Hardcoded to Kiiru per MIGRATION_PLAN.md §4
 // "Phase 0.5 (Day 0 — Day 21) — Pilot validation on Kiiru only (T2A)".
@@ -99,6 +100,66 @@ export async function visitorHash(env: Pick<Env, 'VISITOR_SALT' | 'QUERY_API_KEY
   return Array.from(mac.slice(0, 8))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+// Fields of either payload shape that must be strings when present (null counts
+// as absent). Anything else would throw on .slice()/.replace() further down.
+const STRING_FIELDS = [
+  'event', 'path', 'referrer', 'utm_source', 'utm_medium', 'utm_campaign', 'canonical_url', 'site',
+  'e', 'p', 'r', 't', 'd',
+] as const;
+
+export type ParsedTrackBody =
+  | { ok: true; payload: TrackPayload | LegacyPayload }
+  | { ok: false; hint: string };
+
+/**
+ * Parse a /track body and check its shape: a JSON object whose string fields
+ * are strings and whose `props` is an object. Returns the 400 hint otherwise,
+ * so malformed input is refused instead of throwing inside the handler.
+ */
+export function parseTrackBody(bodyText: string): ParsedTrackBody {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bodyText);
+  } catch {
+    return { ok: false, hint: 'POST body must be valid JSON with "event" and "path" fields.' };
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ok: false, hint: 'POST body must be a JSON object, e.g. { "event": "pageview", "path": "/" }.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const field of STRING_FIELDS) {
+    const value = obj[field];
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return { ok: false, hint: `"${field}" must be a string.` };
+    }
+  }
+  const props = obj.props;
+  if (props !== undefined && props !== null && (typeof props !== 'object' || Array.isArray(props))) {
+    return { ok: false, hint: '"props" must be an object of key-value pairs, e.g. { "plan": "pro" }.' };
+  }
+  return { ok: true, payload: obj as unknown as TrackPayload | LegacyPayload };
+}
+
+/**
+ * The site (blob10) an event belongs to: the Origin's bare hostname, or for
+ * server-side calls (no Origin) the payload's "site". Empty when neither gives
+ * a usable hostname.
+ */
+function resolveSite(origin: string | null, bodySite: unknown): string {
+  if (origin) {
+    try { return bareHostname(new URL(origin).hostname); } catch { return origin; }
+  }
+  const site = typeof bodySite === 'string' ? bareHostname(bodySite.trim()) : '';
+  return /^[a-zA-Z0-9.\-]+$/.test(site) ? site : '';
+}
+
+const MISSING_SITE_HINT = 'Server-side tracking needs a "site" field with a plain hostname, e.g. { "site": "yoursite.com" }.';
+
+/** Log a v1 write the emit helper reported as failed. /track never blocks on v1. */
+function logV1EmitFailure(ok: boolean, family: string, site: string, eventName: string): void {
+  if (!ok) console.log(`[track] v1 dual-emit failed: ${family} write rejected by Analytics Engine (site=${site}, event=${eventName})`);
 }
 
 /** Normalize payload: accept both new format and legacy short-form */
@@ -219,18 +280,19 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
     );
   }
 
+  const parsed = parseTrackBody(bodyText);
+
   const ua = request.headers.get('User-Agent') || '';
   if (isBot(ua)) {
-    // Record bot hit for reporting, then drop
-    const botOrigin = request.headers.get('Origin');
-    let botSite = botOrigin ? (() => { try { return new URL(botOrigin).hostname.replace(/^www\./, ''); } catch { return botOrigin; } })() : '';
-    let botPath = '/';
-    let botReferrer = '';
-    try {
-      const botBody = JSON.parse(bodyText) as { path?: string; p?: string; referrer?: string; r?: string };
-      botPath = (botBody.path || botBody.p || '/').replace(/\/+$/, '').slice(0, 500) || '/';
-      botReferrer = (botBody.referrer || botBody.r || '').slice(0, 500);
-    } catch { /* ignore parse errors */ }
+    // Record bot hit for reporting, then drop. A malformed body still counts
+    // as a hit; path and referrer then fall back to defaults.
+    const botBody: Partial<TrackPayload & LegacyPayload> = parsed.ok ? parsed.payload : {};
+    const botSite = resolveSite(origin, botBody.site);
+    if (!botSite) {
+      return Response.json({ error: 'Bad Request', hint: MISSING_SITE_HINT }, { status: 400, headers: cors });
+    }
+    const botPath = (botBody.path || botBody.p || '/').replace(/\/+$/, '').slice(0, 500) || '/';
+    const botReferrer = (botBody.referrer || botBody.r || '').slice(0, 500);
     const country = (request.cf?.country as string) || 'XX';
 
     try {
@@ -260,7 +322,7 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
       ctx.waitUntil((async () => {
         try {
           const cls = classifyUserAgent(ua);
-          emitBotV1(env.BOT_EVENTS, {
+          const ok = emitBotV1(env.BOT_EVENTS, {
             site_id: botSite,
             path: botPath,
             bot_class: cls.bot_class,
@@ -269,8 +331,9 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
             country,
             referrer_domain: botReferrer,
           });
+          logV1EmitFailure(ok, 'bot_v1', botSite, 'bot_hit');
         } catch (err) {
-          console.log(`[track] v1 bot emit failed: ${err}`);
+          console.log(`[track] v1 dual-emit failed: bot_v1 (site=${botSite}): ${err}`);
         }
       })());
     }
@@ -278,13 +341,10 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
     return new Response(null, { status: 204, headers: cors });
   }
 
-  let raw: TrackPayload | LegacyPayload;
-  try {
-    raw = JSON.parse(bodyText);
-  } catch {
-    return Response.json({ error: 'Bad Request', hint: 'POST body must be valid JSON with "event" and "path" fields.' }, { status: 400, headers: cors });
+  if (!parsed.ok) {
+    return Response.json({ error: 'Bad Request', hint: parsed.hint }, { status: 400, headers: cors });
   }
-
+  const raw = parsed.payload;
   const body = normalizePayload(raw);
 
   if (!body.path || typeof body.path !== 'string') {
@@ -307,22 +367,14 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
     ? Object.values(body.props).map((v) => String(v).replace(/\|/g, '%7C')).join('|').slice(0, 200)
     : '';
 
-  // Derive site early so we can preflight v1-only constraints.
-  // For server-side requests (no Origin), use body.site with hostname validation.
-  const site = origin
-    ? (() => { try { return new URL(origin).hostname.replace(/^www\./, ''); } catch { return origin; } })()
-    : (() => {
-        const s = typeof body.site === 'string' ? body.site.trim().replace(/^www\./, '') : '';
-        return /^[a-zA-Z0-9.\-]+$/.test(s) ? s : '';
-      })();
+  // Derive site early so we can preflight v1-only constraints. Read "site"
+  // from the raw payload: the legacy short-form normalization drops it.
+  const site = resolveSite(origin, (raw as TrackPayload).site);
 
   if (!site) {
     // Every query scopes by blob10, so an event stored under an empty site
     // can never be read back. Refuse it instead of accepting it into a void.
-    return Response.json(
-      { error: 'Bad Request', hint: 'Server-side tracking needs a "site" field with a plain hostname, e.g. { "site": "yoursite.com" }.' },
-      { status: 400, headers: cors },
-    );
+    return Response.json({ error: 'Bad Request', hint: MISSING_SITE_HINT }, { status: 400, headers: cors });
   }
 
   // Custom event preflight (§3 / §11 contract): for sites in V1_EMIT_SITES,
@@ -407,9 +459,12 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
         const social = parseReferrer(refForParse);
         const cls = classifyUserAgent(ua);
 
+        let family: string;
+        let ok: boolean;
         switch (eventName) {
           case 'pageview':
-            emitPageviewV1(env.PAGEVIEW_EVENTS, {
+            family = 'pageview_v1';
+            ok = emitPageviewV1(env.PAGEVIEW_EVENTS, {
               site_id: site,
               canonical_url_hash: canonicalHash,
               canonical_inferred: canonicalInferred,
@@ -435,7 +490,8 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
             break;
 
           case 'timing':
-            emitEngagementV1(env.ENGAGEMENT_EVENTS, {
+            family = 'engagement_v1';
+            ok = emitEngagementV1(env.ENGAGEMENT_EVENTS, {
               site_id: site,
               canonical_url_hash: canonicalHash,
               path,
@@ -449,7 +505,8 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
 
           case 'scroll_depth': {
             const depth = parseInt(body.props?.depth || '0', 10) || 0;
-            emitEngagementV1(env.ENGAGEMENT_EVENTS, {
+            family = 'engagement_v1';
+            ok = emitEngagementV1(env.ENGAGEMENT_EVENTS, {
               site_id: site,
               canonical_url_hash: canonicalHash,
               path,
@@ -466,7 +523,8 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
             const targetUrl = body.props?.url || '';
             const targetUrlHash = targetUrl ? await referrerUrlHash(targetUrl) : '';
             const targetParsed = targetUrl ? parseReferrer(`https://${targetUrl}`) : { social_platform: '', social_post_id: '' };
-            emitShareV1(env.SHARE_EVENTS, {
+            family = 'share_v1';
+            ok = emitShareV1(env.SHARE_EVENTS, {
               site_id: site,
               canonical_url_hash: canonicalHash,
               share_target_platform: targetParsed.social_platform || 'other',
@@ -482,7 +540,8 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
           }
 
           default:
-            emitCustomV1(env.CUSTOM_EVENTS, {
+            family = 'custom_v1';
+            ok = emitCustomV1(env.CUSTOM_EVENTS, {
               site_id: site,
               canonical_url_hash: canonicalHash,
               path,
@@ -492,8 +551,9 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
               country,
             });
         }
+        logV1EmitFailure(ok, family, site, eventName);
       } catch (err) {
-        console.log(`[track] v1 dual-emit failed: ${err}`);
+        console.log(`[track] v1 dual-emit failed (site=${site}, event=${eventName}): ${err}`);
       }
     })());
   }
