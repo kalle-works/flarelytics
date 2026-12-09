@@ -9,7 +9,7 @@
  */
 
 import type { SessionPayload } from './session';
-import { listSites, siteOwner, SplitOwnershipError } from './sites-store';
+import { listSites, siteOwner } from './sites-store';
 import { bareHostname } from '../hostname';
 
 /**
@@ -56,10 +56,8 @@ export function isAdminEmail(adminEmails: string | undefined, email: string | un
 /**
  * Confirm the active org owns `site` (hostname). Superadmins (ADMIN_EMAILS) see
  * every site. Throws a 403 Response otherwise. Returns the resolved org id.
- * Compares bare hostnames, so a legacy `www.` entry in the org's list and a
- * `www.`-prefixed `site` both match. Being listed is not enough: the org must
- * also hold the site's ownership, because a legacy `www.` entry can sit in one
- * org's list while another org owns the bare site and its data.
+ * The org needs both a list entry and the bare owner key for the site; legacy
+ * `www.` list entries and owner keys grant nothing.
  */
 export async function assertSiteAccess(
   kv: KVNamespace,
@@ -70,17 +68,10 @@ export async function assertSiteAccess(
   const orgId = activeOrgId(session);
   if (isAdminEmail(adminEmails, session.email)) return orgId ?? '';
   if (!orgId) throw forbidden();
-  const sites = await listSites(kv, orgId);
   const wanted = bareHostname(site);
-  if (!sites.some((s) => bareHostname(s.hostname) === wanted)) throw forbidden();
-  let owner: string | null;
-  try {
-    owner = await siteOwner(kv, wanted);
-  } catch (err) {
-    if (err instanceof SplitOwnershipError) throw forbidden();
-    throw err;
-  }
-  if (owner !== orgId) throw forbidden();
+  const sites = await listSites(kv, orgId);
+  if (!sites.some((s) => s.hostname === wanted)) throw forbidden();
+  if ((await siteOwner(kv, wanted)) !== orgId) throw forbidden();
   return orgId;
 }
 

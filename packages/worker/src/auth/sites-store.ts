@@ -14,9 +14,10 @@
  *   allowed_origins          → string[]              runtime part of the /track CORS
  *                                                    list (see allowed-origins.ts)
  *
- * Hostnames are stored bare (no leading `www.`), matching what /track writes to
- * blob10. Entries written before that rule may still carry `www.`; reads
- * normalize both sides before comparing so those keep working.
+ * Hostnames are stored bare (lowercase, no leading `www.`), matching what
+ * /track writes to blob10. Only bare keys and bare list entries grant anything.
+ * Owner keys and list entries written under the `www.` form by older releases
+ * are inert until scripts/migrate-www-ownership.mjs resolves them.
  *
  * Verification: the claimer adds a DNS TXT record at `_flarelytics.<hostname>`
  * (the apex, never `www.`) containing the claim token; the worker confirms it
@@ -64,27 +65,12 @@ export async function listSites(kv: KVNamespace, orgId: string): Promise<OrgSite
 }
 
 /**
- * The org that owns a hostname, or null if unclaimed. Also honours an owner
- * key written under the `www.` form before hostnames were stored bare.
- *
- * Before that rule the bare and `www.` keys were separate, so two orgs may
- * each hold one of them. Both forms feed the same blob10 rows, so neither org
- * can be trusted with the site: that split throws SplitOwnershipError and is
- * logged, and every caller denies it until one org removes the site.
+ * The org that owns a hostname, or null if unclaimed. Reads only the bare
+ * owner key; a legacy `site_owner:www.<host>` key grants nothing.
  */
 export async function siteOwner(kv: KVNamespace, hostname: string): Promise<string | null> {
   if (!kv || !hostname) return null;
-  const bare = bareHostname(hostname);
-  const [bareOwner, wwwOwner] = await Promise.all([kv.get(ownerKey(bare)), kv.get(ownerKey(`www.${bare}`))]);
-  if (bareOwner && wwwOwner && bareOwner !== wwwOwner) {
-    console.log(`[sites-store] split ownership of ${bare}: site_owner:${bare}=${bareOwner}, site_owner:www.${bare}=${wwwOwner}; denying both`);
-    throw new SplitOwnershipError(bare);
-  }
-  return bareOwner ?? wwwOwner;
-}
-
-function sameSite(a: string, b: string): boolean {
-  return bareHostname(a) === bareHostname(b);
+  return kv.get(ownerKey(bareHostname(hostname)));
 }
 
 /**
@@ -159,26 +145,14 @@ export async function verifySite(
  */
 export async function removeSite(kv: KVNamespace, orgId: string, hostname: string): Promise<OrgSite[]> {
   hostname = bareHostname(hostname);
-  const sites = (await listSites(kv, orgId)).filter((s) => !sameSite(s.hostname, hostname));
+  const sites = (await listSites(kv, orgId)).filter((s) => s.hostname !== hostname);
   await kv.put(orgKey(orgId), JSON.stringify(sites));
-  // Release whichever owner keys this org holds (the bare key and/or a legacy
-  // www. key), reading the keys directly. siteOwner may name the other org of
-  // a split, and a key left behind would let a later claim short-circuit on
-  // `owner === orgId` without a DNS check.
-  const keys = [ownerKey(hostname), ownerKey(`www.${hostname}`)];
-  let released = false;
-  for (const key of keys) {
-    if ((await kv.get(key)) === orgId) {
-      await kv.delete(key);
-      released = true;
-    }
-  }
-  // Stop accepting /track events once no org owns the site anymore.
-  if (released && (await Promise.all(keys.map((k) => kv.get(k)))).every((o) => !o)) {
+  if ((await siteOwner(kv, hostname)) === orgId) {
+    await kv.delete(ownerKey(hostname));
+    // Stop accepting /track events for a site no org owns anymore.
     await removeKvAllowedOrigins(kv, siteOrigins(hostname));
   }
   await kv.delete(claimKey(orgId, hostname));
-  await kv.delete(claimKey(orgId, `www.${hostname}`));
   return sites;
 }
 
@@ -200,7 +174,7 @@ async function grantOwnedSite(kv: KVNamespace, orgId: string, hostname: string, 
 
 async function ensureInList(kv: KVNamespace, orgId: string, hostname: string, label?: string): Promise<OrgSite[]> {
   const sites = await listSites(kv, orgId);
-  if (!sites.some((s) => sameSite(s.hostname, hostname))) {
+  if (!sites.some((s) => s.hostname === hostname)) {
     sites.push({ hostname, label: label || hostname });
     await kv.put(orgKey(orgId), JSON.stringify(sites));
   }
@@ -226,8 +200,6 @@ async function dnsTxtContains(hostname: string, expected: string, fetchImpl: typ
 export class SiteConflictError extends Error {
   constructor(public hostname: string) { super(`Hostname ${hostname} is owned by another organization`); }
 }
-/** The bare and `www.` owner keys of one site name different orgs. */
-export class SplitOwnershipError extends SiteConflictError {}
 export class NoClaimError extends Error {
   constructor(public hostname: string) { super(`No pending claim for ${hostname}`); }
 }

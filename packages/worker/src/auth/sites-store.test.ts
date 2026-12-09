@@ -45,10 +45,11 @@ describe('claimSite', () => {
     expect(a.verification.value).toBe(b.verification.value);
   });
 
-  it('treats a legacy www. owner key as owning the bare host (no cross-tenant claim through the www split)', async () => {
+  it('gives a legacy www. owner key no ownership: claiming the apex needs DNS proof, for any org', async () => {
     const { kv } = mockKV();
     await kv.put('site_owner:www.example.com', 'org-2');
-    await expect(claimSite(kv, 'org-1', 'example.com')).rejects.toBeInstanceOf(SiteConflictError);
+    expect(await claimSite(kv, 'org-2', 'example.com')).toHaveProperty('pending', true);
+    expect(await claimSite(kv, 'org-1', 'example.com')).toHaveProperty('pending', true);
   });
 
   it('rejects claiming a hostname owned by another org (IDOR/cross-tenant)', async () => {
@@ -137,14 +138,6 @@ describe('removeSite', () => {
     expect(JSON.parse(store.get('allowed_origins')!)).toEqual([]);
   });
 
-  it('removes and releases a legacy www. entry when asked for the bare host', async () => {
-    const { kv, store } = mockKV();
-    store.set('org:org-1:sites', JSON.stringify([{ hostname: 'www.a.com', label: 'A' }]));
-    store.set('site_owner:www.a.com', 'org-1');
-    expect(await removeSite(kv, 'org-1', 'a.com')).toEqual([]);
-    expect(await siteOwner(kv, 'a.com')).toBeNull();
-  });
-
   it('leaves other origins in the global allowlist untouched', async () => {
     const { kv, store } = mockKV();
     const claimA = await claimSite(kv, 'org-1', 'a.com') as PendingClaim;
@@ -155,22 +148,6 @@ describe('removeSite', () => {
     const origins = JSON.parse(store.get('allowed_origins')!);
     expect(origins).not.toContain('https://a.com');
     expect(origins).toContain('https://b.com');
-  });
-
-  it('releases the legacy www. key the removing org holds even when another org holds the bare key', async () => {
-    const { kv, store } = mockKV();
-    store.set('site_owner:a.com', 'org-a');
-    store.set('site_owner:www.a.com', 'org-b');
-    store.set('org:org-b:sites', JSON.stringify([{ hostname: 'www.a.com', label: 'A' }]));
-    store.set('allowed_origins', JSON.stringify(['https://a.com', 'https://www.a.com']));
-    await removeSite(kv, 'org-b', 'www.a.com');
-    expect(store.get('site_owner:www.a.com')).toBeUndefined();
-    expect(store.get('site_owner:a.com')).toBe('org-a');
-    // org-a still owns the site, so /track keeps accepting it.
-    expect(JSON.parse(store.get('allowed_origins')!)).toEqual(['https://a.com', 'https://www.a.com']);
-    // After org-a also leaves, org-b gets no ownership back without DNS proof.
-    await removeSite(kv, 'org-a', 'a.com');
-    expect(await claimSite(kv, 'org-b', 'a.com')).toHaveProperty('pending', true);
   });
 
   it('does not release ownership held by a different org', async () => {

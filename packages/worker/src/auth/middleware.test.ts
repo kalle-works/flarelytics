@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   activeOrgId, activeRole, canManage, canView, requireOrgRole,
   isAdminEmail, isSameOrigin, assertSiteAccess,
@@ -95,22 +95,17 @@ describe('assertSiteAccess', () => {
     await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
   });
 
-  it('matches a legacy www. entry in the org list against the bare site /track writes', async () => {
-    const kv = mockKV();
-    await seedSite(kv, 'org-a', 'www.acme.com');
-    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
-  });
-
-  it('denies both orgs when the bare and legacy www. owner keys belong to different orgs', async () => {
-    // Possible on main, where the two keys were separate claims: org-a owns the
+  it('grants nothing for a legacy www. list entry and owner key; the bare owner keeps access', async () => {
+    // Possible on main, where the two forms were separate claims: org-a owns the
     // bare site, org-b a legacy www. claim. Both feed blob10 = acme.com.
     const kv = mockKV();
     await seedSite(kv, 'org-a', 'acme.com');
     await seedSite(kv, 'org-b', 'www.acme.com');
-    vi.spyOn(console, 'log').mockImplementation(() => {});
     await expect(assertSiteAccess(kv, session({ active_org: 'org-b' }), 'acme.com')).rejects.toBeInstanceOf(Response);
-    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).rejects.toBeInstanceOf(Response);
-    vi.restoreAllMocks();
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
+    // A www.-only legacy holder (no bare key at all) gets nothing either.
+    await seedSite(kv, 'org-b', 'www.beta.com');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-b' }), 'beta.com')).rejects.toBeInstanceOf(Response);
   });
 
   it('rejects a listed site whose ownership belongs to another org', async () => {

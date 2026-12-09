@@ -8,7 +8,7 @@ import { isSameOrigin, canManage, activeOrgId } from './auth/middleware';
 import { dashboardOrigins } from './auth/routes';
 import {
   listSites, claimSite, verifySite, removeSite,
-  SiteConflictError, SplitOwnershipError, NoClaimError, VerificationError,
+  SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
 import { dataCorsHeaders } from './cors';
@@ -105,9 +105,6 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
       }
       return Response.json({ sites: result }, { headers: cors });
     } catch (err) {
-      if (err instanceof SplitOwnershipError) {
-        return Response.json({ error: 'conflict', hint: 'Ownership of this hostname is split between two organizations (one holds the bare host, the other its www. form). One of them must remove the site first.' }, { status: 409, headers: cors });
-      }
       if (err instanceof SiteConflictError) {
         return Response.json({ error: 'conflict', hint: 'This hostname is already verified by another organization.' }, { status: 409, headers: cors });
       }
