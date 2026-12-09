@@ -98,7 +98,7 @@ export async function claimSite(
   const owner = await siteOwner(kv, hostname);
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
   if (owner === orgId) {
-    return ensureInList(kv, orgId, hostname, label);
+    return grantOwnedSite(kv, orgId, hostname, label);
   }
 
   let token = await kv.get(claimKey(orgId, hostname));
@@ -127,7 +127,7 @@ export async function verifySite(
   hostname = bareHostname(hostname);
   const owner = await siteOwner(kv, hostname);
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
-  if (owner === orgId) return ensureInList(kv, orgId, hostname, label);
+  if (owner === orgId) return grantOwnedSite(kv, orgId, hostname, label);
 
   const token = await kv.get(claimKey(orgId, hostname));
   if (!token) throw new NoClaimError(hostname);
@@ -141,9 +141,7 @@ export async function verifySite(
 
   await kv.put(ownerKey(hostname), orgId);
   await kv.delete(claimKey(orgId, hostname));
-  const sites = await ensureInList(kv, orgId, hostname, label);
-  await addKvAllowedOrigins(kv, siteOrigins(hostname));
-  return sites;
+  return grantOwnedSite(kv, orgId, hostname, label);
 }
 
 /**
@@ -180,6 +178,17 @@ export async function removeSite(kv: KVNamespace, orgId: string, hostname: strin
 /** The /track origins a verified site gets: the bare host and its www. form. */
 function siteOrigins(hostname: string): string[] {
   return [`https://${hostname}`, `https://www.${hostname}`];
+}
+
+/**
+ * Everything an owned site gets: a place in the org's list and both /track
+ * origins. Idempotent, so it also completes sites verified by older releases,
+ * which granted only `https://<host>`.
+ */
+async function grantOwnedSite(kv: KVNamespace, orgId: string, hostname: string, label?: string): Promise<OrgSite[]> {
+  const sites = await ensureInList(kv, orgId, hostname, label);
+  await addKvAllowedOrigins(kv, siteOrigins(hostname));
+  return sites;
 }
 
 async function ensureInList(kv: KVNamespace, orgId: string, hostname: string, label?: string): Promise<OrgSite[]> {

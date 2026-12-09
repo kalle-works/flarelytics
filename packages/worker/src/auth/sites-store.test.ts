@@ -63,6 +63,14 @@ describe('claimSite', () => {
     const result = await claimSite(kv, 'org-1', 'example.com', 'Example');
     expect(result).toEqual([{ hostname: 'example.com', label: 'Example' }]);
   });
+
+  it('gives a site the org already owns both /track origins (sites verified before the www. rule had only one)', async () => {
+    const { kv, store } = mockKV();
+    store.set('site_owner:example.com', 'org-1');
+    store.set('allowed_origins', JSON.stringify(['https://example.com']));
+    await claimSite(kv, 'org-1', 'example.com');
+    expect(JSON.parse(store.get('allowed_origins')!).sort()).toEqual(['https://example.com', 'https://www.example.com']);
+  });
 });
 
 describe('verifySite', () => {
