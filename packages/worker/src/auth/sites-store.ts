@@ -129,18 +129,27 @@ export async function verifySite(
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
   if (owner === orgId) return grantOwnedSite(kv, orgId, hostname, label);
 
-  const token = await kv.get(claimKey(orgId, hostname));
+  // A claim started before hostnames were stored bare sits under the www. key,
+  // and its TXT record was published at _flarelytics.www.<host>.
+  const claimKeys = [claimKey(orgId, hostname), claimKey(orgId, `www.${hostname}`)];
+  let token: string | null = null;
+  for (const key of claimKeys) {
+    token = await kv.get(key);
+    if (token) break;
+  }
   if (!token) throw new NoClaimError(hostname);
 
-  const ok = await dnsTxtContains(hostname, TXT_PREFIX + token, fetchImpl);
-  if (!ok) throw new VerificationError(hostname, TXT_RECORD_NAME(hostname), TXT_PREFIX + token);
+  const expected = TXT_PREFIX + token;
+  const ok = (await dnsTxtContains(hostname, expected, fetchImpl))
+    || (await dnsTxtContains(`www.${hostname}`, expected, fetchImpl));
+  if (!ok) throw new VerificationError(hostname, TXT_RECORD_NAME(hostname), expected);
 
   // Re-check ownership right before committing to narrow the claim race.
   const ownerNow = await siteOwner(kv, hostname);
   if (ownerNow && ownerNow !== orgId) throw new SiteConflictError(hostname);
 
   await kv.put(ownerKey(hostname), orgId);
-  await kv.delete(claimKey(orgId, hostname));
+  for (const key of claimKeys) await kv.delete(key);
   return grantOwnedSite(kv, orgId, hostname, label);
 }
 
@@ -172,6 +181,7 @@ export async function removeSite(kv: KVNamespace, orgId: string, hostname: strin
     await removeKvAllowedOrigins(kv, siteOrigins(hostname));
   }
   await kv.delete(claimKey(orgId, hostname));
+  await kv.delete(claimKey(orgId, `www.${hostname}`));
   return sites;
 }
 
