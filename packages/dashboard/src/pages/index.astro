@@ -1328,7 +1328,9 @@ function renderBotTraffic(m, totalViews) {
   }
 
   renderBotChart(m['bot-daily']);
-  renderBotCategories(m['bot-hits'], totalBotHits);
+  // The shares are relative to the total; without it they would add up to
+  // 100% of the listed rows next to a dash, so the panel fails as a whole.
+  renderBotCategories(m['bot-hits-total'] == null ? null : m['bot-hits'], totalBotHits);
 
   tablePages['table-bot-pages'] = 0;
   fillTable('table-bot-pages', m['bot-pages'], COLS.botPages, { paginated: true });
