@@ -30,3 +30,44 @@ export function fmtPercentChange(pct: number | null): string | null {
 export function chartDateLabel(date: unknown): string {
   return String(date || '').slice(5);
 }
+
+// Count for a value that may be absent: missing or non-numeric becomes an
+// em dash, while a real zero stays "0". `num` collapses both to "0", which
+// would present a failed or unknown bucket as zero.
+export function numOrDash(n: unknown): string {
+  if (n == null) return '—';
+  const parsed = typeof n === 'number' ? n : parseFloat(String(n));
+  return Number.isNaN(parsed) ? '—' : num(parsed);
+}
+
+// Events per pageview as a ratio ("0.42"), not a percentage: a page can fire
+// several custom events, so the value can exceed 1.
+export function fmtRatio(events: number, pageviews: number): string {
+  if (pageviews <= 0) return '-';
+  return (events / pageviews).toFixed(2);
+}
+
+// Percentage with up to two decimals and no trailing zeros ("2.5%", "3%").
+export function fmtPercent(n: unknown): string {
+  if (n == null) return '—';
+  const parsed = Number(n);
+  if (Number.isNaN(parsed)) return '—';
+  return parsed.toFixed(2).replace(/\.?0+$/, '') + '%';
+}
+
+export function fmtScore(n: unknown): string {
+  if (n == null) return '—';
+  const parsed = Number(n);
+  return Number.isNaN(parsed) ? '—' : parsed.toFixed(1);
+}
+
+// Whole days between an ISO timestamp and `now`, as "today" / "3 days ago".
+export function daysAgo(iso: unknown, now: number = Date.now()): string {
+  if (!iso) return '';
+  const t = Date.parse(String(iso));
+  if (Number.isNaN(t)) return '';
+  const d = Math.max(0, Math.round((now - t) / 86400000));
+  if (d === 0) return 'today';
+  if (d === 1) return '1 day ago';
+  return d + ' days ago';
+}

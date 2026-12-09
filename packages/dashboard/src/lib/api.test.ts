@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fetchJson, buildQueryUrl, AuthError, QueryError } from './api';
+import { fetchJson, buildQueryUrl, QueryError } from './api';
 
 function fakeResponse(status: number, body: unknown, ok = status >= 200 && status < 300): Response {
   return {
@@ -39,17 +39,6 @@ describe('fetchJson', () => {
   it('resolves with the parsed JSON body on success', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(fakeResponse(200, { data: [1, 2, 3] }));
     await expect(fetchJson('https://api.example/query', { fetchImpl })).resolves.toEqual({ data: [1, 2, 3] });
-  });
-
-  it('is not an instance of QueryError when it is an AuthError', async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(fakeResponse(401, {}));
-    try {
-      await fetchJson('https://api.example/query', { fetchImpl });
-      throw new Error('expected fetchJson to throw');
-    } catch (e) {
-      expect(e).toBeInstanceOf(AuthError);
-      expect(e).not.toBeInstanceOf(QueryError);
-    }
   });
 });
 

@@ -4,8 +4,10 @@
 export const VALID_PERIODS = ['7d', '30d', '90d'] as const;
 export type Period = (typeof VALID_PERIODS)[number];
 
-export function isValidPeriod(value: string | null): value is Period {
-  return !!value && (VALID_PERIODS as readonly string[]).includes(value);
+// Each page accepts its own set of periods (the loop view offers 7d/14d/30d,
+// the main dashboard 7d/30d/90d); a period outside the page's set is ignored.
+export function isValidPeriod(value: string | null, allowed: readonly string[] = VALID_PERIODS): value is Period {
+  return !!value && allowed.includes(value);
 }
 
 export interface UrlState {
@@ -13,13 +15,13 @@ export interface UrlState {
   period: Period | null;
 }
 
-export function parseUrlState(search: string): UrlState {
+export function parseUrlState(search: string, allowedPeriods: readonly string[] = VALID_PERIODS): UrlState {
   const usp = new URLSearchParams(search);
   const site = usp.get('site');
   const periodRaw = usp.get('period');
   return {
     site: site && site.trim() ? site : null,
-    period: isValidPeriod(periodRaw) ? periodRaw : null,
+    period: isValidPeriod(periodRaw, allowedPeriods) ? periodRaw : null,
   };
 }
 

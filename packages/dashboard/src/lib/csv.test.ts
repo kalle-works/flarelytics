@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { csvCell, tableToCsv } from './csv';
+import { csvCell, tableToCsv, sectionsToCsv } from './csv';
 
 describe('csvCell', () => {
   it('neutralises formula triggers at the start of a cell', () => {
@@ -17,5 +17,15 @@ describe('csvCell', () => {
 
   it('joins rows with commas and newlines', () => {
     expect(tableToCsv([['a', 'b'], ['c', '=d']])).toBe('"a","b"\n"c","\'=d"');
+  });
+});
+
+describe('sectionsToCsv', () => {
+  it('puts each table in its own titled section of one file', () => {
+    const csv = sectionsToCsv([
+      { title: 'Top Pages', header: ['Path', 'Views'], rows: [['/a', 3]] },
+      { title: 'Referrers', header: ['Source', 'Visits'], rows: [['x.com', 1]] },
+    ]);
+    expect(csv).toBe('"Top Pages"\n"Path","Views"\n"/a","3"\n\n"Referrers"\n"Source","Visits"\n"x.com","1"');
   });
 });

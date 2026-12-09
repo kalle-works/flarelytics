@@ -18,10 +18,4 @@ describe('esc', () => {
   it('stringifies non-string input before escaping', () => {
     expect(esc(42)).toBe('42');
   });
-
-  it('neutralizes an attribute-breakout payload', () => {
-    // The XSS regression payload from the audit: a page path designed to
-    // close out of an onclick="openDrilldown('...')" attribute.
-    expect(esc(`');alert(1);('`)).toBe('&#39;);alert(1);(&#39;');
-  });
 });

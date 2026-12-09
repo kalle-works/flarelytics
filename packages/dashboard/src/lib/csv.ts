@@ -16,3 +16,19 @@ export function tableToCsv(rows: Iterable<Iterable<unknown>>): string {
   for (const row of rows) lines.push(Array.from(row, csvCell).join(','));
   return lines.join('\n');
 }
+
+export interface CsvSection {
+  title: string;
+  header: string[];
+  rows: unknown[][];
+}
+
+/**
+ * One CSV file holding several tables: each section is a title row, the
+ * header row and the data rows, with a blank line between sections.
+ */
+export function sectionsToCsv(sections: CsvSection[]): string {
+  return sections
+    .map((s) => tableToCsv([[s.title], s.header, ...s.rows]))
+    .join('\n\n');
+}

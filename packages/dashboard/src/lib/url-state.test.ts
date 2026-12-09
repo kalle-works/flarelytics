@@ -10,6 +10,12 @@ describe('parseUrlState', () => {
     expect(parseUrlState('?period=1337d').period).toBeNull();
   });
 
+  it('validates the period against the page-specific set', () => {
+    const loopPeriods = ['7d', '14d', '30d'];
+    expect(parseUrlState('?period=14d', loopPeriods).period).toBe('14d');
+    expect(parseUrlState('?period=90d', loopPeriods).period).toBeNull();
+  });
+
   it('returns nulls when nothing is present', () => {
     expect(parseUrlState('')).toEqual({ site: null, period: null });
   });

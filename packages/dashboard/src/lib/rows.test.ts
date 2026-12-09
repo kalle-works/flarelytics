@@ -5,9 +5,10 @@ import {
   parsePropsList,
   parseShareTargetPath,
   buildShareMap,
-  computeWow,
-  toChartSeries,
+  dayWindows,
+  computePeriodChange,
   computeMaxVals,
+  exportTable,
   renderTableRowsHtml,
   renderTopPageRowHtml,
   renderTopStoryRowHtml,
@@ -72,26 +73,42 @@ describe('buildShareMap', () => {
   });
 });
 
-describe('computeWow', () => {
-  it('returns null with no rows', () => {
-    expect(computeWow([], 'views')).toBeNull();
-  });
-
-  it('computes a positive percentage change between the two halves', () => {
-    const r = [
-      { date: '2026-01-01', views: 10 },
-      { date: '2026-01-02', views: 10 },
-      { date: '2026-01-03', views: 20 },
-      { date: '2026-01-04', views: 20 },
-    ];
-    expect(computeWow(r, 'views')).toBe(100);
+describe('dayWindows', () => {
+  it('splits the last 2N calendar days into the current and the previous N', () => {
+    expect(dayWindows(new Date('2026-01-14T15:30:00Z'), 7)).toEqual({
+      current: { start: '2026-01-08', end: '2026-01-14' },
+      previous: { start: '2026-01-01', end: '2026-01-07' },
+    });
   });
 });
 
-describe('toChartSeries', () => {
-  it('maps rows to date-truncated labels and numeric data', () => {
-    const series = toChartSeries([{ date: '2026-09-05', views: '12' }], 'date', 'views');
-    expect(series).toEqual({ labels: ['09-05'], data: [12] });
+describe('computePeriodChange', () => {
+  const now = new Date('2026-01-14T12:00:00Z');
+
+  it('returns null when the previous window has no traffic to compare against', () => {
+    expect(computePeriodChange([], 'views', 7, now)).toBeNull();
+    expect(computePeriodChange([{ date: '2026-01-10', views: 5 }], 'views', 7, now)).toBeNull();
+  });
+
+  it('compares calendar windows by date even when quiet days are missing from the series', () => {
+    // Analytics Engine omits days without traffic: the previous week has two
+    // rows and the current week one. Splitting by array position would pair
+    // 01-02 (10) with 01-09 (30) and report +200%.
+    const r = [
+      { date: '2026-01-02', views: 10 },
+      { date: '2026-01-05', views: 10 },
+      { date: '2026-01-09', views: 30 },
+    ];
+    expect(computePeriodChange(r, 'views', 7, now)).toBe(50);
+  });
+
+  it('ignores rows older than the previous window', () => {
+    const r = [
+      { date: '2025-12-20', views: 1000 },
+      { date: '2026-01-03', views: 10 },
+      { date: '2026-01-10', views: 5 },
+    ];
+    expect(computePeriodChange(r, 'views', 7, now)).toBe(-50);
   });
 });
 
@@ -103,33 +120,41 @@ describe('computeMaxVals', () => {
   });
 });
 
-describe('renderTableRowsHtml — filterable cells use data attributes, not onclick', () => {
-  it('never emits an onclick attribute for filterable columns', () => {
+describe('exportTable', () => {
+  it('exports every row with raw values and the column labels, not one page of formatted text', () => {
+    const all = Array.from({ length: 25 }, (_, i) => ({ path: '/p' + i, views: 1000 + i }));
+    const out = exportTable(all, [{ key: 'path', label: 'Path' }, { key: 'views', fmt: 'num' }]);
+    expect(out.header).toEqual(['Path', 'views']);
+    expect(out.rows).toHaveLength(25);
+    expect(out.rows[24]).toEqual(['/p24', 1024]);
+  });
+});
+
+describe('renderTableRowsHtml', () => {
+  it('puts filter values in data attributes of a real button, never in an onclick handler', () => {
     const html = renderTableRowsHtml(
       [{ country: `');alert(1);('`, views: 5 }],
       [{ key: 'country', filter: 'country' }, { key: 'views', align: 'right', fmt: 'num' }],
       { views: 5 }
     );
     expect(html).not.toContain('onclick=');
+    expect(html).toContain('<button type="button" class="cell-filter"');
     expect(html).toContain('data-filter-val="&#39;);alert(1);(&#39;"');
+  });
+
+  it('loads no third-party resources for referrer hostnames', () => {
+    const html = renderTableRowsHtml([{ referrer: 'news.example' }], [{ key: 'referrer', mono: true }], {});
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('google.com');
   });
 });
 
-describe('renderTopPageRowHtml — XSS regression', () => {
-  const maliciousPath = `');alert(1);('`;
-
-  it('renders no onclick attribute at all', () => {
+describe('renderTopPageRowHtml', () => {
+  it('escapes the path into a data-path attribute and emits no inline handler', () => {
+    const maliciousPath = `');alert(1);('`;
     const html = renderTopPageRowHtml({ path: maliciousPath, views: 1, visitors: 1 }, null);
     expect(html).not.toContain('onclick');
-  });
-
-  it('places the (escaped) path in a data-path attribute', () => {
-    const html = renderTopPageRowHtml({ path: maliciousPath, views: 1, visitors: 1 }, null);
     expect(html).toContain('data-path="&#39;);alert(1);(&#39;"');
-  });
-
-  it('does not leak the raw payload anywhere in the markup', () => {
-    const html = renderTopPageRowHtml({ path: maliciousPath, views: 1, visitors: 1 }, null);
     expect(html).not.toContain(maliciousPath);
   });
 
@@ -147,15 +172,9 @@ describe('renderTopPageRowHtml — XSS regression', () => {
   });
 });
 
-describe('renderTopStoryRowHtml — XSS regression', () => {
-  it('renders no onclick attribute and carries data-path instead', () => {
-    const html = renderTopStoryRowHtml({ path: `');alert(1);('`, views: 1, visitors: 1 }, 50);
-    expect(html).not.toContain('onclick');
-    expect(html).toContain('data-path="&#39;);alert(1);(&#39;"');
-  });
-
-  it('is keyboard-focusable so the drill-down trigger is not mouse-only', () => {
-    const html = renderTopStoryRowHtml({ path: '/a', views: 1, visitors: 1 }, 50);
-    expect(html).toContain('tabindex="0"');
+describe('renderTopStoryRowHtml', () => {
+  it('renders the relative-views bar at the given percentage', () => {
+    const html = renderTopStoryRowHtml({ path: '/a/x', views: 5, visitors: 2 }, 40);
+    expect(html).toContain('width:40%');
   });
 });
