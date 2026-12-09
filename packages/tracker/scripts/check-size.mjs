@@ -12,10 +12,11 @@ import { dirname, resolve } from 'node:path';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BUNDLE_PATH = resolve(__dirname, '../dist/tracker.iife.js');
 
-// Measured gzipped size after the SPA/timing/outbound/localhost fixes was
-// 1834 bytes; budget rounds that up to the next 100 bytes so routine
-// changes don't need a bump, while still catching real bloat.
-const BUDGET_BYTES = 1900;
+// Measured gzipped size is 1964 bytes with the http(s)-only outbound check and
+// the shared-suffix list (the previous 1900 budget was 1834 plus headroom).
+// The budget is capped at 2000 so the public "under 2KB" claim stays true;
+// trim the tracker rather than raising it further.
+const BUDGET_BYTES = 2000;
 
 let raw;
 try {

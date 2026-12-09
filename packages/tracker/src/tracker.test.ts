@@ -343,6 +343,38 @@ describe('tracker', () => {
     expect(payload.canonical_url).toBe('https://kiiru.fi/auto-init');
   });
 
+  it('reads emitCanonical from the bare data-emit-canonical attribute', async () => {
+    const script = document.createElement('script');
+    script.dataset.endpoint = 'https://analytics.example.com';
+    script.dataset.emitCanonical = '';
+    Object.defineProperty(document, 'currentScript', { configurable: true, value: script });
+    const link = document.createElement('link');
+    link.rel = 'canonical';
+    link.href = 'https://kiiru.fi/bare';
+    document.head.appendChild(link);
+
+    await import('./tracker');
+
+    expect(JSON.parse(lastBlobContent).canonical_url).toBe('https://kiiru.fi/bare');
+  });
+
+  it('init is idempotent: a repeat call sends no second pageview and adds no scroll observer', async () => {
+    FakeIntersectionObserver.instances.length = 0;
+    (window as any).IntersectionObserver = FakeIntersectionObserver;
+    try {
+      const tracker = await import('./tracker');
+      tracker.init('https://analytics.example.com', { scrollDepth: true });
+      tracker.init('https://analytics.example.com', { scrollDepth: true });
+
+      const pageviews = sentPayloads.map((p) => JSON.parse(p)).filter((p) => p.event === 'pageview');
+      expect(pageviews).toHaveLength(1);
+      expect(FakeIntersectionObserver.instances).toHaveLength(1);
+      expect(document.body.querySelectorAll('div[data-sd]')).toHaveLength(4);
+    } finally {
+      delete (window as any).IntersectionObserver;
+    }
+  });
+
   describe('timing: visibilitychange resets the clock instead of accumulating', () => {
     it('reports the time since the *last visible period*, not cumulative time since load', async () => {
       const tracker = await import('./tracker');
@@ -525,27 +557,80 @@ describe('tracker', () => {
       expect(outbound[0].props.url).toBe('unrelated.org/post');
     });
 
-    // Sites put form contents into link query strings (a mailto: draft's body, a
-    // prefilled search). The outbound event must carry only the destination.
+    // Sites put form contents into link query strings (a prefilled search).
+    // The outbound event must carry only the destination.
     it('never sends the query string or fragment of an outbound link', async () => {
       stubLocation('https://example.com/');
       document.body.innerHTML =
-        '<a id="web" href="https://unrelated.org/form?name=Secret+Person#msg=secret">web</a>' +
-        '<a id="mail" href="mailto:office@example.org?subject=Secret&body=secret%20message">mail</a>';
+        '<a id="web" href="https://unrelated.org/form?name=Secret+Person#msg=secret">web</a>';
       const tracker = await import('./tracker');
       tracker.init('https://analytics.example.com');
       beaconSpy.mockClear();
       sentPayloads = [];
 
-      for (const id of ['web', 'mail']) {
+      const anchor = document.getElementById('web')!;
+      anchor.addEventListener('click', (e) => e.preventDefault());
+      anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true }));
+
+      const outbound = sentPayloads.map((p) => JSON.parse(p)).filter((p) => p.event === 'outbound');
+      expect(outbound.map((p) => p.props.url)).toEqual(['unrelated.org/form']);
+      expect(sentPayloads.join('')).not.toMatch(/secret/i);
+    });
+
+    // An email address or phone number is personal data; only http(s) links
+    // may produce outbound events.
+    it('sends nothing for mailto:, tel: and javascript: links', async () => {
+      stubLocation('https://example.com/');
+      document.body.innerHTML =
+        '<a id="mail" href="mailto:office@example.org?subject=Secret">mail</a>' +
+        '<a id="tel" href="tel:+358401234567">tel</a>' +
+        '<a id="js" href="javascript:void(0)">js</a>';
+      const tracker = await import('./tracker');
+      tracker.init('https://analytics.example.com');
+      beaconSpy.mockClear();
+      sentPayloads = [];
+
+      for (const id of ['mail', 'tel', 'js']) {
         const anchor = document.getElementById(id)!;
         anchor.addEventListener('click', (e) => e.preventDefault());
         anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true }));
       }
 
+      expect(sentPayloads).toHaveLength(0);
+    });
+
+    it.each([
+      ['https://a.pages.dev/', 'https://b.pages.dev/x', 'b.pages.dev/x'],
+      ['https://a.co.uk/', 'https://b.co.uk/x', 'b.co.uk/x'],
+    ])('treats sibling tenants of a shared suffix as external (%s -> %s)', async (here, there, expected) => {
+      stubLocation(here);
+      document.body.innerHTML = `<a id="a1" href="${there}">link</a>`;
+      const tracker = await import('./tracker');
+      tracker.init('https://analytics.example.com');
+      beaconSpy.mockClear();
+      sentPayloads = [];
+
+      const anchor = document.getElementById('a1')!;
+      anchor.addEventListener('click', (e) => e.preventDefault());
+      anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true }));
+
       const outbound = sentPayloads.map((p) => JSON.parse(p)).filter((p) => p.event === 'outbound');
-      expect(outbound.map((p) => p.props.url)).toEqual(['unrelated.org/form', 'office@example.org']);
-      expect(sentPayloads.join('')).not.toMatch(/secret/i);
+      expect(outbound.map((p) => p.props.url)).toEqual([expected]);
+    });
+
+    it('still treats a subdomain of a shared-suffix tenant as internal', async () => {
+      stubLocation('https://a.pages.dev/');
+      document.body.innerHTML = '<a id="a1" href="https://www.a.pages.dev/x">link</a>';
+      const tracker = await import('./tracker');
+      tracker.init('https://analytics.example.com');
+      beaconSpy.mockClear();
+      sentPayloads = [];
+
+      const anchor = document.getElementById('a1')!;
+      anchor.addEventListener('click', (e) => e.preventDefault());
+      anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true }));
+
+      expect(sentPayloads).toHaveLength(0);
     });
   });
 

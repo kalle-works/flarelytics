@@ -26,8 +26,9 @@ let endpoint = '';
 let emitCanonical = false;
 let allowLocalhost = false;
 let scrollDepthEnabled = false;
+let initialized = false;
 
-interface TrackOptions {
+export interface TrackOptions {
   props?: Record<string, string>;
   path?: string;
   /** Revenue or conversion value — passed to the worker as double3 for revenue queries */
@@ -133,12 +134,16 @@ function send(event: string, data: Record<string, unknown> = {}, opts: { noRefer
 }
 
 // --- Registrable-domain check for outbound-link detection --------------------
-// Not public-suffix-list aware (e.g. mis-detects `foo.co.uk` vs `bar.co.uk` as
-// the same site), but correctly treats ordinary subdomains of the current
-// site (blog.example.com vs example.com) as internal rather than outbound.
+// Ordinary subdomains of the current site (blog.example.com vs example.com)
+// count as internal. Multi-tenant hosts and public suffixes are the exception:
+// a.pages.dev and b.pages.dev are different sites, so for these the
+// registrable unit is the label plus the suffix. A deliberately short list,
+// not the full public suffix list, to stay inside the byte budget.
+const SHARED_SUFFIX = /^(pages\.dev|workers\.dev|github\.io|netlify\.app|vercel\.app|co\.uk|com\.au)$/;
+
 function registrableDomain(hostname: string): string {
   const parts = hostname.split('.');
-  return parts.length <= 2 ? hostname : parts.slice(-2).join('.');
+  return parts.slice(SHARED_SUFFIX.test(parts.slice(-2).join('.')) ? -3 : -2).join('.');
 }
 
 function isInternalLink(url: URL): boolean {
@@ -155,7 +160,9 @@ function handleOutboundClick(e: MouseEvent): void {
   if (!anchor) return;
   try {
     const url = new URL(anchor.href);
-    if (isInternalLink(url)) return;
+    // mailto:, tel: and javascript: links have an empty hostname and carry an
+    // address or number in the path; only web links are outbound events.
+    if (!/^https?:$/.test(url.protocol) || isInternalLink(url)) return;
     send('outbound', { props: { url: url.hostname + url.pathname } });
   } catch {}
 }
@@ -276,6 +283,10 @@ function initSpaTracking(): void {
 
 /** Initialize Flarelytics with your worker endpoint */
 export function init(workerEndpoint: string, options: InitOptions = {}): void {
+  // A repeat call must not send a second pageview or stack listeners and
+  // scroll observers.
+  if (initialized) return;
+  initialized = true;
   endpoint = workerEndpoint.replace(/\/$/, '');
   emitCanonical = options.emitCanonical === true;
   allowLocalhost = options.allowLocalhost === true;
@@ -323,7 +334,7 @@ export function track(event: string, options: TrackOptions = {}): void {
 }
 
 // Auto-init from script tag:
-// <script data-endpoint="..." data-scroll-depth data-emit-canonical="true"
+// <script data-endpoint="..." data-scroll-depth data-emit-canonical
 //         data-allow-localhost data-no-spa src="tracker.js"></script>
 if (typeof document !== 'undefined') {
   const script = document.currentScript as HTMLScriptElement | null;
@@ -332,7 +343,8 @@ if (typeof document !== 'undefined') {
   if (ep) {
     init(ep, {
       scrollDepth: 'scrollDepth' in dataset,
-      emitCanonical: dataset.emitCanonical === 'true',
+      // Presence-based like the other flags; data-emit-canonical="true" still works.
+      emitCanonical: 'emitCanonical' in dataset,
       allowLocalhost: 'allowLocalhost' in dataset,
       noSpa: 'noSpa' in dataset,
     });
