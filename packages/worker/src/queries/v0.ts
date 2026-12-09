@@ -527,14 +527,17 @@ export const QUERY_TEMPLATES: Record<string, {
   },
 };
 
+// Analytics Engine keeps data for about 90 days, so no longer period is offered.
 export const PERIOD_MAP: Record<string, string> = {
   '7d': "'7' DAY",
   '14d': "'14' DAY",
   '30d': "'30' DAY",
   '60d': "'60' DAY",
   '90d': "'90' DAY",
-  '180d': "'180' DAY",
 };
+
+export const INVALID_PERIOD_HINT =
+  `Use one of: ${Object.keys(PERIOD_MAP).join(', ')}. Analytics Engine keeps data for about 90 days, so longer periods are not available.`;
 
 export async function runCFQuery(sql: string, env: Env): Promise<any> {
   const response = await fetch(

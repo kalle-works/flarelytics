@@ -625,9 +625,12 @@ describe('GET /query?v=1 (Distribution Loop)', () => {
     expect(res.status).toBe(400);
   });
 
-  it('rejects unsupported period', async () => {
+  it('rejects unsupported period with a hint on the valid periods and the ~90-day retention', async () => {
     const res = await worker.fetch(v1Req('q=loop-overview&site=kiiru.fi&period=1y'), makeEnv(), {} as ExecutionContext);
     expect(res.status).toBe(400);
+    const body = await res.json() as { hint: string };
+    expect(body.hint).toContain('90d');
+    expect(body.hint).toMatch(/about 90 days/);
   });
 
   function classifyV1Sql(sql: string): 'shares' | 'sharesTotal' | 'pageviews' | 'paths' | 'engagement' | 'socialInbound' | 'unknown' {
@@ -740,6 +743,21 @@ describe('GET /query?v=1 (Distribution Loop)', () => {
     expect(body.kpis.secondary_share_rate).toBeNull();
     expect(body.articles).toEqual([]);
     fetchMock.mockRestore();
+  });
+});
+
+describe('GET /query period', () => {
+  it('rejects 180d (Analytics Engine keeps about 90 days) with a hint listing the valid periods', async () => {
+    const res = await worker.fetch(
+      new Request('https://worker.test/query?q=top-pages&site=example.com&period=180d', { headers: { 'X-API-Key': 'test-key' } }),
+      makeEnv(), {} as ExecutionContext,
+    );
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string; hint: string; available: string[] };
+    expect(body.error).toBe('Invalid period');
+    expect(body.available).toEqual(['7d', '14d', '30d', '60d', '90d']);
+    for (const p of body.available) expect(body.hint).toContain(p);
+    expect(body.hint).toMatch(/about 90 days/);
   });
 });
 

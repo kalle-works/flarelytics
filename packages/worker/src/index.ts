@@ -34,7 +34,7 @@ import { handleTrack, isBot, RESERVED_EVENTS } from './track';
 import { handleAdminSites } from './admin';
 import { handlePublicStats } from './public-stats';
 import { handleTrackerJs } from './tracker-script';
-import { QUERY_TEMPLATES, PERIOD_MAP, FILTER_BLOB, parseFilters, injectFilters } from './queries/v0';
+import { QUERY_TEMPLATES, PERIOD_MAP, INVALID_PERIOD_HINT, FILTER_BLOB, parseFilters, injectFilters } from './queries/v0';
 
 // Re-exported so existing imports of these helpers from './index' keep working.
 export { parseFilters, deviceType, browserName, osName, isBot, QUERY_TEMPLATES, PERIOD_MAP };
@@ -116,7 +116,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     }
     const v1Period = PERIOD_MAP[periodParam];
     if (!v1Period) {
-      return Response.json({ error: 'Invalid period', available: Object.keys(PERIOD_MAP) }, { status: 400, headers: cors });
+      return Response.json({ error: 'Invalid period', hint: INVALID_PERIOD_HINT, available: Object.keys(PERIOD_MAP) }, { status: 400, headers: cors });
     }
     try {
       const data = await V1_QUERIES[queryName].run(env, v1Period, siteParam);
@@ -149,7 +149,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const period = isLive ? "'unused'" : PERIOD_MAP[periodParam];
   if (!isLive && !period) {
     return Response.json(
-      { error: 'Invalid period', hint: `Use one of the valid period values. Example: ?period=30d`, available: Object.keys(PERIOD_MAP) },
+      { error: 'Invalid period', hint: INVALID_PERIOD_HINT, available: Object.keys(PERIOD_MAP) },
       { status: 400, headers: cors },
     );
   }

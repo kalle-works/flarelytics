@@ -1164,7 +1164,10 @@ function query(q) {
 }
 
 function queryWow(q) {
-  var wowPeriod = period === '7d' ? '14d' : period === '30d' ? '60d' : '180d';
+  // The comparison needs twice the selected period. Analytics Engine keeps
+  // about 90 days, so 90d has no previous period to compare against.
+  var wowPeriod = { '7d': '14d', '30d': '60d' }[period];
+  if (!wowPeriod) return Promise.resolve(null);
   return fetchJson(buildQueryUrl(WORKER, q, { period: wowPeriod, site: site }))
     .catch(function(err) { if (err instanceof AuthError) handleAuthError(err); return null; });
 }
