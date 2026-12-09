@@ -138,6 +138,22 @@ describe('removeSite', () => {
     expect(origins).toContain('https://b.com');
   });
 
+  it('releases the legacy www. key the removing org holds even when another org holds the bare key', async () => {
+    const { kv, store } = mockKV();
+    store.set('site_owner:a.com', 'org-a');
+    store.set('site_owner:www.a.com', 'org-b');
+    store.set('org:org-b:sites', JSON.stringify([{ hostname: 'www.a.com', label: 'A' }]));
+    store.set('allowed_origins', JSON.stringify(['https://a.com', 'https://www.a.com']));
+    await removeSite(kv, 'org-b', 'www.a.com');
+    expect(store.get('site_owner:www.a.com')).toBeUndefined();
+    expect(store.get('site_owner:a.com')).toBe('org-a');
+    // org-a still owns the site, so /track keeps accepting it.
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual(['https://a.com', 'https://www.a.com']);
+    // After org-a also leaves, org-b gets no ownership back without DNS proof.
+    await removeSite(kv, 'org-a', 'a.com');
+    expect(await claimSite(kv, 'org-b', 'a.com')).toHaveProperty('pending', true);
+  });
+
   it('does not release ownership held by a different org', async () => {
     const { kv } = mockKV();
     await kv.put('site_owner:a.com', 'org-2');

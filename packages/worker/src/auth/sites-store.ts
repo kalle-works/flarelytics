@@ -157,12 +157,20 @@ export async function removeSite(kv: KVNamespace, orgId: string, hostname: strin
   hostname = bareHostname(hostname);
   const sites = (await listSites(kv, orgId)).filter((s) => !sameSite(s.hostname, hostname));
   await kv.put(orgKey(orgId), JSON.stringify(sites));
-  const owner = await siteOwner(kv, hostname);
-  if (owner === orgId) {
-    // Release the bare key and any legacy `www.` key this org holds.
-    for (const key of [ownerKey(hostname), ownerKey(`www.${hostname}`)]) {
-      if ((await kv.get(key)) === orgId) await kv.delete(key);
+  // Release whichever owner keys this org holds (the bare key and/or a legacy
+  // www. key), reading the keys directly. siteOwner may name the other org of
+  // a split, and a key left behind would let a later claim short-circuit on
+  // `owner === orgId` without a DNS check.
+  const keys = [ownerKey(hostname), ownerKey(`www.${hostname}`)];
+  let released = false;
+  for (const key of keys) {
+    if ((await kv.get(key)) === orgId) {
+      await kv.delete(key);
+      released = true;
     }
+  }
+  // Stop accepting /track events once no org owns the site anymore.
+  if (released && (await Promise.all(keys.map((k) => kv.get(k)))).every((o) => !o)) {
     await removeKvAllowedOrigins(kv, siteOrigins(hostname));
   }
   await kv.delete(claimKey(orgId, hostname));
