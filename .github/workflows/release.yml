@@ -9,6 +9,21 @@ name: Release
 on:
   push:
     branches: [main]
+  # Publishes an existing release tag by hand: for a publish that failed, or
+  # one skipped while its gate was off. release-please reports
+  # release_created only on the run that creates the release, so re-running
+  # that run would not publish.
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to publish
+        required: true
+        type: choice
+        options: [tracker, create-flarelytics]
+      tag:
+        description: Release tag to publish, e.g. tracker-v0.3.0
+        required: true
+        type: string
 
 concurrency:
   group: release
@@ -16,6 +31,7 @@ concurrency:
 
 jobs:
   release-please:
+    if: ${{ github.event_name == 'push' }}
     runs-on: kalle-works-amd64-small
     permissions:
       contents: write
@@ -39,14 +55,18 @@ jobs:
 
   publish-tracker:
     needs: release-please
-    if: ${{ needs.release-please.outputs.tracker_released == 'true' }}
+    if: >-
+      ${{ !cancelled() && (
+        (github.event_name == 'push' && needs.release-please.outputs.tracker_released == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.package == 'tracker')
+      ) }}
     runs-on: kalle-works-amd64-small
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-please.outputs.tracker_sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tracker_sha }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -67,18 +87,24 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-  # Publishing create-flarelytics stays off until the repository variable
-  # PUBLISH_CREATE_FLARELYTICS is set to 'true' (Settings > Variables).
+  # Automatic publishing of create-flarelytics stays off until the repository
+  # variable PUBLISH_CREATE_FLARELYTICS is set to 'true' (Settings >
+  # Variables). A release cut while it was off is published by hand with
+  # workflow_dispatch.
   publish-create-flarelytics:
     needs: release-please
-    if: ${{ needs.release-please.outputs.cli_released == 'true' && vars.PUBLISH_CREATE_FLARELYTICS == 'true' }}
+    if: >-
+      ${{ !cancelled() && (
+        (github.event_name == 'push' && needs.release-please.outputs.cli_released == 'true' && vars.PUBLISH_CREATE_FLARELYTICS == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.package == 'create-flarelytics')
+      ) }}
     runs-on: kalle-works-amd64-small
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-please.outputs.cli_sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.cli_sha }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
