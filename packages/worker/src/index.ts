@@ -27,6 +27,7 @@ import {
 import { timingSafeEqual } from './auth/crypto';
 import type { Env } from './env';
 import { corsHeaders, dataCorsHeaders, fetchAllowedOrigins } from './cors';
+import pkg from '../package.json';
 import { deviceType, browserName, osName } from './ua';
 import { handleTrack, isBot, RESERVED_EVENTS } from './track';
 import { handleAdminSites } from './admin';
@@ -37,7 +38,8 @@ import { QUERY_TEMPLATES, PERIOD_MAP, FILTER_BLOB, parseFilters, injectFilters }
 // Re-exported so existing imports of these helpers from './index' keep working.
 export { parseFilters, deviceType, browserName, osName, isBot, QUERY_TEMPLATES, PERIOD_MAP };
 
-const VERSION = '0.2.0';
+// Single source of truth is the worker's package.json, which release-please bumps.
+const VERSION = pkg.version;
 
 /**
  * Authorize a /query request. Returns null when allowed, or an error Response.
