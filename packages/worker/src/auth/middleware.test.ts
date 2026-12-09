@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   activeOrgId, activeRole, canManage, canView, requireOrgRole,
   isAdminEmail, isSameOrigin, assertSiteAccess,
@@ -26,9 +26,10 @@ function mockKV() {
   } as unknown as KVNamespace;
 }
 
-/** Seed an org's verified site list directly (bypasses the DNS-verification flow). */
+/** Seed a verified site directly (bypasses the DNS-verification flow): list entry + owner key. */
 async function seedSite(kv: KVNamespace, orgId: string, hostname: string) {
   await kv.put(`org:${orgId}:sites`, JSON.stringify([{ hostname, label: hostname }]));
+  await kv.put(`site_owner:${hostname}`, orgId);
 }
 
 describe('org scoping', () => {
@@ -98,6 +99,25 @@ describe('assertSiteAccess', () => {
     const kv = mockKV();
     await seedSite(kv, 'org-a', 'www.acme.com');
     await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
+  });
+
+  it('denies both orgs when the bare and legacy www. owner keys belong to different orgs', async () => {
+    // Possible on main, where the two keys were separate claims: org-a owns the
+    // bare site, org-b a legacy www. claim. Both feed blob10 = acme.com.
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'acme.com');
+    await seedSite(kv, 'org-b', 'www.acme.com');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-b' }), 'acme.com')).rejects.toBeInstanceOf(Response);
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).rejects.toBeInstanceOf(Response);
+    vi.restoreAllMocks();
+  });
+
+  it('rejects a listed site whose ownership belongs to another org', async () => {
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'acme.com');
+    await kv.put('site_owner:acme.com', 'org-other');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).rejects.toBeInstanceOf(Response);
   });
 
   it('rejects a foreign site with a 403 Response', async () => {

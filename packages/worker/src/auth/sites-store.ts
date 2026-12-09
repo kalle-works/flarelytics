@@ -63,11 +63,21 @@ export async function listSites(kv: KVNamespace, orgId: string): Promise<OrgSite
 /**
  * The org that owns a hostname, or null if unclaimed. Also honours an owner
  * key written under the `www.` form before hostnames were stored bare.
+ *
+ * Before that rule the bare and `www.` keys were separate, so two orgs may
+ * each hold one of them. Both forms feed the same blob10 rows, so neither org
+ * can be trusted with the site: that split throws SplitOwnershipError and is
+ * logged, and every caller denies it until one org removes the site.
  */
 export async function siteOwner(kv: KVNamespace, hostname: string): Promise<string | null> {
   if (!kv || !hostname) return null;
   const bare = bareHostname(hostname);
-  return (await kv.get(ownerKey(bare))) ?? (await kv.get(ownerKey(`www.${bare}`)));
+  const [bareOwner, wwwOwner] = await Promise.all([kv.get(ownerKey(bare)), kv.get(ownerKey(`www.${bare}`))]);
+  if (bareOwner && wwwOwner && bareOwner !== wwwOwner) {
+    console.log(`[sites-store] split ownership of ${bare}: site_owner:${bare}=${bareOwner}, site_owner:www.${bare}=${wwwOwner}; denying both`);
+    throw new SplitOwnershipError(bare);
+  }
+  return bareOwner ?? wwwOwner;
 }
 
 function sameSite(a: string, b: string): boolean {
@@ -192,6 +202,8 @@ async function dnsTxtContains(hostname: string, expected: string, fetchImpl: typ
 export class SiteConflictError extends Error {
   constructor(public hostname: string) { super(`Hostname ${hostname} is owned by another organization`); }
 }
+/** The bare and `www.` owner keys of one site name different orgs. */
+export class SplitOwnershipError extends SiteConflictError {}
 export class NoClaimError extends Error {
   constructor(public hostname: string) { super(`No pending claim for ${hostname}`); }
 }

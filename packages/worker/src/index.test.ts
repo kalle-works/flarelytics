@@ -1171,6 +1171,7 @@ describe('multi-org auth — /query', () => {
     const fetchMock = cfMock();
     const env = authEnv();
     await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
+    await env.SITE_CONFIG.put('site_owner:example.com', 'u1');
     const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
     const res = await worker.fetch(
       new Request('https://worker.test/query?q=top-pages&site=example.com', { headers: { Cookie: cookie } }),
@@ -1184,6 +1185,7 @@ describe('multi-org auth — /query', () => {
     const fetchMock = cfMock();
     const env = authEnv();
     await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
+    await env.SITE_CONFIG.put('site_owner:example.com', 'u1');
     const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
     const res = await worker.fetch(
       new Request('https://worker.test/query?q=top-pages&site=www.example.com', { headers: { Cookie: cookie } }),
