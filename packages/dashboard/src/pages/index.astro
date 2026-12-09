@@ -473,7 +473,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
 import Chart from 'chart.js/auto';
 import { esc } from '../lib/escape';
 import { resolveWorkerOrigin } from '../lib/worker-origin';
-import { tableToCsv, sectionsToCsv } from '../lib/csv';
+import { tableToCsv, sectionsToCsv, exportContextRow, exportFileStem } from '../lib/csv';
 import { num, fmtCurrency, fmtPercentChange, fmtRatio, numOrDash, chartDateLabel } from '../lib/format';
 import { fetchJson, buildQueryUrl, AuthError } from '../lib/api';
 import {
@@ -869,8 +869,20 @@ var TABLE_TITLES = {
 };
 var exportData = {};
 
+// Each registration remembers the site, period and filters it was built
+// from, so the file can say what it contains.
 function registerExport(id, allRows, cols) {
-  exportData[id] = exportTable(allRows, cols);
+  exportData[id] = Object.assign(exportTable(allRows, cols), {
+    scope: { site: site, period: period, filters: Object.assign({}, activeFilters) },
+  });
+  updateCsvButtons();
+}
+
+// A reload starts from nothing: the buttons stay disabled until the new data
+// has rendered, so an export can never mix old tables with the new scope.
+function resetExports() {
+  exportData = {};
+  tableData = {};
   updateCsvButtons();
 }
 
@@ -902,29 +914,32 @@ function downloadCsv(filename, text) {
   setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
 }
 
-function fileStem() {
-  return 'flarelytics-' + site.replace(/[^a-z0-9.-]/gi, '_') + '-' + period;
-}
-
 document.querySelectorAll('.csv-btn').forEach(function(btn) {
   var id = btn.dataset.table;
   btn.setAttribute('aria-label', 'Export ' + (TABLE_TITLES[id] || id) + ' as CSV');
   btn.addEventListener('click', function() {
     var data = exportData[id];
     if (!data) return;
-    downloadCsv(fileStem() + '-' + id.replace(/^table-/, '') + '.csv', tableToCsv([data.header].concat(data.rows)));
+    downloadCsv(
+      exportFileStem(data.scope) + '-' + id.replace(/^table-/, '') + '.csv',
+      tableToCsv([exportContextRow(data.scope), data.header].concat(data.rows))
+    );
   });
 });
 
 // One file with a titled section per table, in page order.
 $('export-btn').addEventListener('click', function() {
   var sections = [];
+  var scope = null;
   Object.keys(TABLE_TITLES).forEach(function(id) {
     var data = exportData[id];
-    if (data && data.rows.length) sections.push({ title: TABLE_TITLES[id], header: data.header, rows: data.rows });
+    if (data && data.rows.length) {
+      sections.push({ title: TABLE_TITLES[id], header: data.header, rows: data.rows });
+      scope = data.scope;
+    }
   });
   if (!sections.length) return;
-  downloadCsv(fileStem() + '.csv', sectionsToCsv(sections));
+  downloadCsv(exportFileStem(scope) + '.csv', tableToCsv([exportContextRow(scope)]) + '\n\n' + sectionsToCsv(sections));
 });
 
 // ---- Queries ---------------------------------------------------------------
@@ -1201,6 +1216,7 @@ function loadAll() {
   var tally = { failed: 0 };
   funnelGuard.next(); // a funnel request from the previous load must not render over this one
   showBanner('');
+  resetExports();
 
   document.querySelectorAll('#kpi-cards .kpi-value').forEach(function(el) { el.innerHTML = skel(70); });
   document.querySelectorAll('.kpi-wow').forEach(function(el) { el.textContent = ''; el.className = 'kpi-wow'; });

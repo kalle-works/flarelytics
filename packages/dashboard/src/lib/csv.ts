@@ -32,3 +32,21 @@ export function sectionsToCsv(sections: CsvSection[]): string {
     .map((s) => tableToCsv([[s.title], s.header, ...s.rows]))
     .join('\n\n');
 }
+
+// What an export was built from. Written into the file (and its name) so a
+// filtered or short-period export cannot be mistaken for the whole picture.
+export interface ExportScope {
+  site: string;
+  period: string;
+  filters: Record<string, string>;
+}
+
+export function exportContextRow(scope: ExportScope): string[] {
+  const filters = Object.entries(scope.filters).map(([k, v]) => k + '=' + v);
+  return ['Site', scope.site, 'Period', scope.period, 'Filters', filters.length ? filters.join('; ') : 'none'];
+}
+
+export function exportFileStem(scope: ExportScope): string {
+  const filtered = Object.keys(scope.filters).length > 0;
+  return 'flarelytics-' + scope.site.replace(/[^a-z0-9.-]/gi, '_') + '-' + scope.period + (filtered ? '-filtered' : '');
+}
