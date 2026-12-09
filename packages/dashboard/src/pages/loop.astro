@@ -29,8 +29,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         <h1 class="mono-label">/ distribution loop</h1>
         <!-- Site switcher: a disclosure (button + panel), not a menu -->
         <div id="site-switcher" class="switcher">
-          <button id="site-switcher-btn" type="button" class="switcher-btn" aria-expanded="false" aria-controls="site-switcher-menu" aria-label="Switch site">
-            <span id="site-switcher-label" class="switcher-label"></span>
+          <button id="site-switcher-btn" type="button" class="switcher-btn" aria-expanded="false" aria-controls="site-switcher-menu">
+            <span class="sr-only">Site: </span><span id="site-switcher-label" class="switcher-label"></span>
             <span class="switcher-caret" aria-hidden="true"></span>
           </button>
           <div id="site-switcher-menu" class="switcher-panel" hidden>

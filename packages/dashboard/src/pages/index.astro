@@ -31,8 +31,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         <h1 class="brand">flarelytics</h1>
         <!-- Org switcher (hidden when the user belongs to a single org) -->
         <div id="org-switcher" class="switcher" hidden>
-          <button id="org-switcher-btn" type="button" class="switcher-btn switcher-btn--muted" aria-expanded="false" aria-controls="org-switcher-menu" aria-label="Switch organization">
-            <span id="org-switcher-label" class="switcher-label"></span>
+          <button id="org-switcher-btn" type="button" class="switcher-btn switcher-btn--muted" aria-expanded="false" aria-controls="org-switcher-menu">
+            <span class="sr-only">Organization: </span><span id="org-switcher-label" class="switcher-label"></span>
             <span class="switcher-caret" aria-hidden="true"></span>
           </button>
           <div id="org-switcher-menu" class="switcher-panel" hidden>
@@ -41,8 +41,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         </div>
         <!-- Site switcher: a disclosure (button + panel), not a menu -->
         <div id="site-switcher" class="switcher">
-          <button id="site-switcher-btn" type="button" class="switcher-btn" aria-expanded="false" aria-controls="site-switcher-menu" aria-label="Switch site">
-            <span id="site-switcher-label" class="switcher-label"></span>
+          <button id="site-switcher-btn" type="button" class="switcher-btn" aria-expanded="false" aria-controls="site-switcher-menu">
+            <span class="sr-only">Site: </span><span id="site-switcher-label" class="switcher-label"></span>
             <span class="switcher-caret" aria-hidden="true"></span>
           </button>
           <div id="site-switcher-menu" class="switcher-panel" hidden>
@@ -587,7 +587,7 @@ function renderFilterBar() {
   keys.forEach(function(k) {
     var label = (FILTER_LABELS[k] || k) + ': ' + activeFilters[k];
     html += '<span class="chip">' + esc(FILTER_LABELS[k] || k) + ': <strong>' + esc(activeFilters[k]) + '</strong>';
-    html += '<button type="button" class="chip-clear" data-filter-clear="' + esc(k) + '" aria-label="Remove filter ' + esc(label) + '">CLEAR</button></span>';
+    html += '<button type="button" class="chip-clear" data-filter-clear="' + esc(k) + '" aria-label="Clear filter ' + esc(label) + '">CLEAR</button></span>';
   });
   if (keys.length > 1) {
     html += '<button type="button" class="btn btn--sm" data-filter-clear-all>CLEAR ALL</button>';
@@ -1697,8 +1697,17 @@ function removeSite(host) {
     })
     .catch(function(err) {
       if (err instanceof AuthError && err.status === 401) { showLogin(authMessage(err)); return; }
-      setStatus(sitesError, 'error', err instanceof AuthError ? authMessage(err) : 'Could not remove ' + host + '. Nothing was changed; try again.');
+      if (err instanceof AuthError) {
+        setStatus(sitesError, 'error', authMessage(err));
+        renderSitesList();
+        return;
+      }
+      // The request may have reached the worker even though the answer did
+      // not reach us, so reload the list instead of guessing.
+      pendingRemove = null;
+      setStatus(sitesError, 'error', 'Could not confirm whether ' + host + ' was removed. The list below is reloaded from the worker; check it before trying again.');
       renderSitesList();
+      loadSitesKeepingStatus();
     });
 }
 
@@ -1733,6 +1742,14 @@ function loadSites() {
       if (err instanceof AuthError) { showLogin(); return; }
       setStatus(sitesError, 'error', 'Could not reach the worker.');
     });
+}
+
+// Refreshes the list after an uncertain removal without replacing the
+// message that explains why: the list is updated, the status stays.
+function loadSitesKeepingStatus() {
+  apiJson('/admin/sites')
+    .then(function(d) { if (d.sites) { sitesCache = d.sites; renderSitesList(); } })
+    .catch(function() {});
 }
 
 sitesBtn.addEventListener('click', function() {
