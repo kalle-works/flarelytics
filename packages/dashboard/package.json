@@ -19,5 +19,8 @@
     "happy-dom": "^15.0.0",
     "typescript": "^5.8.0",
     "vitest": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=22.23.4"
   }
 }

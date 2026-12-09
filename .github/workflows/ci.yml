@@ -6,17 +6,24 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
   check:
-    runs-on: kalle-works-arm64
-    # The runner is a persistent machine that later runs publish and deploy
-    # jobs, so pull requests from forks must not execute on it.
+    runs-on: kalle-works-amd64
+    # Self-hosted runners may be reused across jobs and hold deploy and
+    # publish credentials, so pull requests from forks must not run on them.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       # packages/worker's build script (`wrangler deploy --dry-run`) needs a
@@ -28,3 +35,14 @@ jobs:
       - name: Materialize worker wrangler config for build validation
         run: cp packages/worker/wrangler.toml.example packages/worker/wrangler.toml
       - run: npm run check
+
+  actionlint:
+    runs-on: kalle-works-amd64-small
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      # The download script and the binary are both pinned to the same release.
+      - name: Install actionlint
+        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+      - name: Lint workflows
+        run: ./actionlint -color
