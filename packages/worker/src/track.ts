@@ -15,7 +15,8 @@ import {
 } from './v1/emit';
 import type { Env } from './env';
 import { deviceType, browserName, osName } from './ua';
-import { fetchAllowedOrigins, corsHeaders } from './cors';
+import { corsHeaders } from './cors';
+import { fetchAllowedOrigins } from './allowed-origins';
 import { timingSafeEqual, hmacSha256 } from './auth/crypto';
 
 // Phase 0.5 dual-emit allowlist. Hardcoded to Kiiru per MIGRATION_PLAN.md §4

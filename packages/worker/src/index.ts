@@ -26,7 +26,9 @@ import {
 } from './auth/routes';
 import { timingSafeEqual } from './auth/crypto';
 import type { Env } from './env';
-import { corsHeaders, dataCorsHeaders, fetchAllowedOrigins } from './cors';
+import { corsHeaders, dataCorsHeaders } from './cors';
+import { fetchAllowedOrigins } from './allowed-origins';
+import { bareHostname } from './hostname';
 import { deviceType, browserName, osName } from './ua';
 import { handleTrack, isBot, RESERVED_EVENTS } from './track';
 import { handleAdminSites } from './admin';
@@ -82,7 +84,9 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const queryName = url.searchParams.get('q');
   const periodParam = url.searchParams.get('period') || '30d';
-  const siteParam = url.searchParams.get('site');
+  // blob10 holds the bare hostname, so `?site=www.example.com` means example.com.
+  const rawSiteParam = url.searchParams.get('site');
+  const siteParam = rawSiteParam ? bareHostname(rawSiteParam) : rawSiteParam;
 
   const authError = await authorizeQuery(request, env, siteParam, cors);
   if (authError) return authError;

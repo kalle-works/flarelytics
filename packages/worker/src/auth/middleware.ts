@@ -10,6 +10,7 @@
 
 import type { SessionPayload } from './session';
 import { listSites } from './sites-store';
+import { bareHostname } from '../hostname';
 
 /**
  * Active workspace (active_org) id — the single source of truth for org
@@ -55,6 +56,8 @@ export function isAdminEmail(adminEmails: string | undefined, email: string | un
 /**
  * Confirm the active org owns `site` (hostname). Superadmins (ADMIN_EMAILS) see
  * every site. Throws a 403 Response otherwise. Returns the resolved org id.
+ * Compares bare hostnames, so a legacy `www.` entry in the org's list and a
+ * `www.`-prefixed `site` both match.
  */
 export async function assertSiteAccess(
   kv: KVNamespace,
@@ -66,7 +69,8 @@ export async function assertSiteAccess(
   if (isAdminEmail(adminEmails, session.email)) return orgId ?? '';
   if (!orgId) throw forbidden();
   const sites = await listSites(kv, orgId);
-  if (!sites.some((s) => s.hostname === site)) throw forbidden();
+  const wanted = bareHostname(site);
+  if (!sites.some((s) => bareHostname(s.hostname) === wanted)) throw forbidden();
   return orgId;
 }
 

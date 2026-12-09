@@ -106,6 +106,37 @@ describe('POST /admin/sites', () => {
     expect(res.status).toBe(400);
   });
 
+  it('stores only the API-added origin in KV; env origins stay config and are not copied', async () => {
+    const env = makeEnv();
+    await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://newsite.com' }),
+    }), env, {} as ExecutionContext);
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://newsite.com']);
+  });
+
+  it('returns 400 (not 500) for a malformed JSON body', async () => {
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: '{not json',
+    }), makeEnv(), {} as ExecutionContext);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty('hint');
+  });
+
+  it('does not treat POST /admin/sites/verify with an API key as an origin add', async () => {
+    const env = makeEnv();
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites/verify', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://sneaky.com' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).not.toBe(200);
+    expect(await env.SITE_CONFIG.get('allowed_origins')).toBeNull();
+  });
+
   it('does not duplicate existing origin', async () => {
     const env = makeEnv();
     const addReq = () => new Request('https://worker.test/admin/sites', {
@@ -135,6 +166,19 @@ describe('DELETE /admin/sites', () => {
     const body = await res.json() as { sites: string[] };
     expect(body.sites).not.toContain('https://remove-me.com');
     expect(body.sites).toContain('https://example.com');
+  });
+
+  it('refuses (409) to remove an origin configured in ALLOWED_ORIGINS, which stays allowed for /track', async () => {
+    const env = makeEnv();
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://example.com' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(409);
+    const { ctx } = makeCtx();
+    const track = await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: 'https://example.com' }), env, ctx);
+    expect(track.status).toBe(204);
   });
 });
 
@@ -1114,6 +1158,22 @@ describe('multi-org auth — /query', () => {
     fetchMock.mockRestore();
   });
 
+  it('session may query a www.-prefixed site its org owns, and the SQL scopes to the bare hostname', async () => {
+    const fetchMock = cfMock();
+    const env = authEnv();
+    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/query?q=top-pages&site=www.example.com', { headers: { Cookie: cookie } }),
+      env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    const sql = String(fetchMock.mock.calls[0][1]?.body);
+    expect(sql).toContain("blob10 = 'example.com'");
+    expect(sql).not.toContain("blob10 = 'www.example.com'");
+    fetchMock.mockRestore();
+  });
+
   it('session is forbidden for a site its org does not own', async () => {
     const env = authEnv();
     await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
@@ -1177,6 +1237,37 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     // Not granted yet.
     const session = await env.SITE_CONFIG.get('org:u1:sites');
     expect(session).toBeNull();
+  });
+
+  it('a claim for www.<host> is a claim for the bare host /track writes to blob10', async () => {
+    const env = authEnv();
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/admin/sites', {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostname: 'https://www.newsite.com' }),
+      }), env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(202);
+    const body = await res.json() as { hostname: string; verification: { name: string } };
+    expect(body.hostname).toBe('newsite.com');
+    expect(body.verification.name).toBe('_flarelytics.newsite.com');
+  });
+
+  it('DELETE on /admin/sites/verify is 405 and removes nothing', async () => {
+    const env = authEnv();
+    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'mine.com', label: 'Mine' }]));
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/admin/sites/verify', {
+        method: 'DELETE',
+        headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostname: 'mine.com' }),
+      }), env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(405);
+    expect(JSON.parse((await env.SITE_CONFIG.get('org:u1:sites'))!)).toEqual([{ hostname: 'mine.com', label: 'Mine' }]);
   });
 
   it('owner can verify a claim via DNS TXT and then gains access', async () => {

@@ -9,19 +9,6 @@
 import type { Env } from './env';
 import { dashboardOrigins } from './auth/routes';
 
-export function getAllowedOrigins(env: Env): string[] {
-  return env.ALLOWED_ORIGINS ? env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean) : [];
-}
-
-// Reads from KV first; falls back to ALLOWED_ORIGINS env var for backwards compat.
-export async function fetchAllowedOrigins(env: Env): Promise<string[]> {
-  if (env.SITE_CONFIG) {
-    const raw = await env.SITE_CONFIG.get('allowed_origins');
-    if (raw) return JSON.parse(raw) as string[];
-  }
-  return getAllowedOrigins(env);
-}
-
 export function corsHeaders(origin: string | null, allowedOrigins: string[], allowAny = false): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'POST, GET, OPTIONS, DELETE',

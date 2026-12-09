@@ -94,6 +94,12 @@ describe('assertSiteAccess', () => {
     await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
   });
 
+  it('matches a legacy www. entry in the org list against the bare site /track writes', async () => {
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'www.acme.com');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
+  });
+
   it('rejects a foreign site with a 403 Response', async () => {
     const kv = mockKV();
     await seedSite(kv, 'org-a', 'acme.com');

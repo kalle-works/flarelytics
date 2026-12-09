@@ -11,7 +11,12 @@
  *   org:<orgId>:sites        → [{hostname,label}]   verified sites an org can query
  *   site_owner:<hostname>    → orgId                 global exclusive owner
  *   site_claim:<orgId>:<host>→ token                 pending (unverified) claim
- *   allowed_origins          → string[]              global /track CORS list
+ *   allowed_origins          → string[]              runtime part of the /track CORS
+ *                                                    list (see allowed-origins.ts)
+ *
+ * Hostnames are stored bare (no leading `www.`), matching what /track writes to
+ * blob10. Entries written before that rule may still carry `www.`; reads
+ * normalize both sides before comparing so those keep working.
  *
  * Verification: the claimer adds a DNS TXT record at `_flarelytics.<hostname>`
  * containing the claim token; the worker confirms it via DNS-over-HTTPS before
@@ -19,8 +24,9 @@
  */
 
 import { base64urlEncode, randomBytes } from './crypto';
+import { addKvAllowedOrigins, removeKvAllowedOrigins } from '../allowed-origins';
+import { bareHostname } from '../hostname';
 
-const GLOBAL_ORIGINS_KEY = 'allowed_origins';
 const CLAIM_TTL_SECS = 30 * 24 * 60 * 60; // pending claims expire after 30 days
 const TXT_RECORD_NAME = (hostname: string) => `_flarelytics.${hostname}`;
 const TXT_PREFIX = 'flarelytics-site-verification=';
@@ -54,10 +60,18 @@ export async function listSites(kv: KVNamespace, orgId: string): Promise<OrgSite
   }
 }
 
-/** The org that owns a hostname, or null if unclaimed. */
+/**
+ * The org that owns a hostname, or null if unclaimed. Also honours an owner
+ * key written under the `www.` form before hostnames were stored bare.
+ */
 export async function siteOwner(kv: KVNamespace, hostname: string): Promise<string | null> {
   if (!kv || !hostname) return null;
-  return kv.get(ownerKey(hostname));
+  const bare = bareHostname(hostname);
+  return (await kv.get(ownerKey(bare))) ?? (await kv.get(ownerKey(`www.${bare}`)));
+}
+
+function sameSite(a: string, b: string): boolean {
+  return bareHostname(a) === bareHostname(b);
 }
 
 /**
@@ -70,6 +84,7 @@ export async function siteOwner(kv: KVNamespace, hostname: string): Promise<stri
 export async function claimSite(
   kv: KVNamespace, orgId: string, hostname: string, label?: string,
 ): Promise<OrgSite[] | PendingClaim> {
+  hostname = bareHostname(hostname);
   const owner = await siteOwner(kv, hostname);
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
   if (owner === orgId) {
@@ -99,6 +114,7 @@ export async function verifySite(
   kv: KVNamespace, orgId: string, hostname: string, label?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<OrgSite[]> {
+  hostname = bareHostname(hostname);
   const owner = await siteOwner(kv, hostname);
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
   if (owner === orgId) return ensureInList(kv, orgId, hostname, label);
@@ -116,7 +132,7 @@ export async function verifySite(
   await kv.put(ownerKey(hostname), orgId);
   await kv.delete(claimKey(orgId, hostname));
   const sites = await ensureInList(kv, orgId, hostname, label);
-  await addGlobalOrigin(kv, hostname);
+  await addKvAllowedOrigins(kv, siteOrigins(hostname));
   return sites;
 }
 
@@ -128,20 +144,29 @@ export async function verifySite(
  * can query anymore.
  */
 export async function removeSite(kv: KVNamespace, orgId: string, hostname: string): Promise<OrgSite[]> {
-  const sites = (await listSites(kv, orgId)).filter((s) => s.hostname !== hostname);
+  hostname = bareHostname(hostname);
+  const sites = (await listSites(kv, orgId)).filter((s) => !sameSite(s.hostname, hostname));
   await kv.put(orgKey(orgId), JSON.stringify(sites));
   const owner = await siteOwner(kv, hostname);
   if (owner === orgId) {
-    await kv.delete(ownerKey(hostname));
-    await removeGlobalOrigin(kv, hostname);
+    // Release the bare key and any legacy `www.` key this org holds.
+    for (const key of [ownerKey(hostname), ownerKey(`www.${hostname}`)]) {
+      if ((await kv.get(key)) === orgId) await kv.delete(key);
+    }
+    await removeKvAllowedOrigins(kv, siteOrigins(hostname));
   }
   await kv.delete(claimKey(orgId, hostname));
   return sites;
 }
 
+/** The /track origins a verified site gets: the bare host and its www. form. */
+function siteOrigins(hostname: string): string[] {
+  return [`https://${hostname}`, `https://www.${hostname}`];
+}
+
 async function ensureInList(kv: KVNamespace, orgId: string, hostname: string, label?: string): Promise<OrgSite[]> {
   const sites = await listSites(kv, orgId);
-  if (!sites.some((s) => s.hostname === hostname)) {
+  if (!sites.some((s) => sameSite(s.hostname, hostname))) {
     sites.push({ hostname, label: label || hostname });
     await kv.put(orgKey(orgId), JSON.stringify(sites));
   }
@@ -162,32 +187,6 @@ async function dnsTxtContains(hostname: string, expected: string, fetchImpl: typ
   try { data = await res.json(); } catch { return false; }
   const answers = data.Answer || [];
   return answers.some((a) => typeof a.data === 'string' && a.data.replace(/"/g, '').includes(expected));
-}
-
-/** Union an https origin for `hostname` into the global CORS allowlist used by /track. */
-async function addGlobalOrigin(kv: KVNamespace, hostname: string): Promise<void> {
-  const origin = `https://${hostname}`;
-  const raw = await kv.get(GLOBAL_ORIGINS_KEY);
-  let origins: string[] = [];
-  if (raw) {
-    try { origins = JSON.parse(raw); } catch { origins = []; }
-  }
-  if (!Array.isArray(origins)) origins = [];
-  if (!origins.includes(origin)) {
-    origins.push(origin);
-    await kv.put(GLOBAL_ORIGINS_KEY, JSON.stringify(origins));
-  }
-}
-
-/** Remove the https origin for `hostname` from the global CORS allowlist (inverse of addGlobalOrigin). */
-async function removeGlobalOrigin(kv: KVNamespace, hostname: string): Promise<void> {
-  const origin = `https://${hostname}`;
-  const raw = await kv.get(GLOBAL_ORIGINS_KEY);
-  if (!raw) return;
-  let origins: string[];
-  try { origins = JSON.parse(raw); } catch { return; }
-  if (!Array.isArray(origins) || !origins.includes(origin)) return;
-  await kv.put(GLOBAL_ORIGINS_KEY, JSON.stringify(origins.filter((o) => o !== origin)));
 }
 
 export class SiteConflictError extends Error {

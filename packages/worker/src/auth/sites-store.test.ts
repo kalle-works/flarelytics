@@ -45,6 +45,12 @@ describe('claimSite', () => {
     expect(a.verification.value).toBe(b.verification.value);
   });
 
+  it('treats a legacy www. owner key as owning the bare host (no cross-tenant claim through the www split)', async () => {
+    const { kv } = mockKV();
+    await kv.put('site_owner:www.example.com', 'org-2');
+    await expect(claimSite(kv, 'org-1', 'example.com')).rejects.toBeInstanceOf(SiteConflictError);
+  });
+
   it('rejects claiming a hostname owned by another org (IDOR/cross-tenant)', async () => {
     const { kv } = mockKV();
     await kv.put('site_owner:example.com', 'org-2');
@@ -68,7 +74,8 @@ describe('verifySite', () => {
     expect(sites).toEqual([{ hostname: 'example.com', label: 'Example' }]);
     expect(await siteOwner(kv, 'example.com')).toBe('org-1');
     expect(store.get('site_claim:org-1:example.com')).toBeUndefined(); // claim consumed
-    expect(JSON.parse(store.get('allowed_origins')!)).toContain('https://example.com');
+    // /track strips www. when storing blob10, so a verified site accepts both origins.
+    expect(JSON.parse(store.get('allowed_origins')!).sort()).toEqual(['https://example.com', 'https://www.example.com']);
   });
 
   it('fails verification when the TXT record is absent', async () => {
@@ -107,8 +114,16 @@ describe('removeSite', () => {
     expect(after).toEqual([]);
     expect(await siteOwner(kv, 'a.com')).toBeNull(); // released for re-claim
     // The org no longer owns this site, so /track must stop accepting (and
-    // billing) events for it — the origin verifySite added is released too.
-    expect(JSON.parse(store.get('allowed_origins')!)).not.toContain('https://a.com');
+    // billing) events for it — the origins verifySite added are released too.
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual([]);
+  });
+
+  it('removes and releases a legacy www. entry when asked for the bare host', async () => {
+    const { kv, store } = mockKV();
+    store.set('org:org-1:sites', JSON.stringify([{ hostname: 'www.a.com', label: 'A' }]));
+    store.set('site_owner:www.a.com', 'org-1');
+    expect(await removeSite(kv, 'org-1', 'a.com')).toEqual([]);
+    expect(await siteOwner(kv, 'a.com')).toBeNull();
   });
 
   it('leaves other origins in the global allowlist untouched', async () => {
