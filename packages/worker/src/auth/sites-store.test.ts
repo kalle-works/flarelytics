@@ -86,17 +86,15 @@ describe('verifySite', () => {
     expect(JSON.parse(store.get('allowed_origins')!).sort()).toEqual(['https://example.com', 'https://www.example.com']);
   });
 
-  it('completes a claim started as www.<host> before hostnames were stored bare, with the TXT at _flarelytics.www.<host>', async () => {
-    const { kv, store } = mockKV();
-    store.set('site_claim:org-1:www.example.com', 'legacy-token');
-    const value = 'flarelytics-site-verification=legacy-token';
+  it('does not accept the TXT record at _flarelytics.www.<host> as proof for the apex', async () => {
+    // Whoever controls only www (delegated DNS, or www.<public suffix>) must not get the apex.
+    const { kv } = mockKV();
+    const claim = await claimSite(kv, 'org-1', 'example.com') as PendingClaim;
     const doh = (async (url: string) => new Response(JSON.stringify(
-      url.includes(encodeURIComponent('_flarelytics.www.example.com')) ? { Answer: [{ data: `"${value}"` }] } : { Answer: [] },
+      url.includes(encodeURIComponent('_flarelytics.www.example.com')) ? { Answer: [{ data: `"${claim.verification.value}"` }] } : { Answer: [] },
     ), { status: 200 })) as unknown as typeof fetch;
-    await verifySite(kv, 'org-1', 'www.example.com', undefined, doh);
-    expect(await siteOwner(kv, 'example.com')).toBe('org-1');
-    expect(store.get('site_owner:example.com')).toBe('org-1');
-    expect(store.get('site_claim:org-1:www.example.com')).toBeUndefined();
+    await expect(verifySite(kv, 'org-1', 'example.com', undefined, doh)).rejects.toBeInstanceOf(VerificationError);
+    expect(await siteOwner(kv, 'example.com')).toBeNull();
   });
 
   it('fails verification when the TXT record is absent', async () => {

@@ -19,8 +19,11 @@
  * normalize both sides before comparing so those keep working.
  *
  * Verification: the claimer adds a DNS TXT record at `_flarelytics.<hostname>`
- * containing the claim token; the worker confirms it via DNS-over-HTTPS before
- * granting ownership.
+ * (the apex, never `www.`) containing the claim token; the worker confirms it
+ * via DNS-over-HTTPS before granting ownership. Proof at the apex covers the
+ * `www.` form too, because both write the same blob10. The reverse does not
+ * hold: `www` can be delegated to another party, and `www.<public suffix>`
+ * normalizes to the suffix itself.
  */
 
 import { base64urlEncode, randomBytes } from './crypto';
@@ -129,27 +132,21 @@ export async function verifySite(
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
   if (owner === orgId) return grantOwnedSite(kv, orgId, hostname, label);
 
-  // A claim started before hostnames were stored bare sits under the www. key,
-  // and its TXT record was published at _flarelytics.www.<host>.
-  const claimKeys = [claimKey(orgId, hostname), claimKey(orgId, `www.${hostname}`)];
-  let token: string | null = null;
-  for (const key of claimKeys) {
-    token = await kv.get(key);
-    if (token) break;
-  }
+  const token = await kv.get(claimKey(orgId, hostname));
   if (!token) throw new NoClaimError(hostname);
 
+  // Only the apex record proves control of the site (see the file header).
   const expected = TXT_PREFIX + token;
-  const ok = (await dnsTxtContains(hostname, expected, fetchImpl))
-    || (await dnsTxtContains(`www.${hostname}`, expected, fetchImpl));
-  if (!ok) throw new VerificationError(hostname, TXT_RECORD_NAME(hostname), expected);
+  if (!(await dnsTxtContains(hostname, expected, fetchImpl))) {
+    throw new VerificationError(hostname, TXT_RECORD_NAME(hostname), expected);
+  }
 
   // Re-check ownership right before committing to narrow the claim race.
   const ownerNow = await siteOwner(kv, hostname);
   if (ownerNow && ownerNow !== orgId) throw new SiteConflictError(hostname);
 
   await kv.put(ownerKey(hostname), orgId);
-  for (const key of claimKeys) await kv.delete(key);
+  await kv.delete(claimKey(orgId, hostname));
   return grantOwnedSite(kv, orgId, hostname, label);
 }
 
