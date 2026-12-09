@@ -2,7 +2,7 @@
 import Base from '../layouts/Base.astro';
 ---
 
-<Base title="Page not found — Flarelytics" description="This page doesn't exist." path="/404" noindex>
+<Base title="Page not found — Flarelytics" description="This page doesn't exist." path="/404" noindex track={false}>
   <style is:inline slot="head">
     .not-found { padding: 6rem 0 3rem; }
     .not-found .code { font-family: var(--mono); font-size: 12px; color: var(--ink3); }

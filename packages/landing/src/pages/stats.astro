@@ -191,7 +191,7 @@ import Base from '../layouts/Base.astro';
 
     async function loadStats() {
       try {
-        const res = await fetch(API);
+        const res = await fetch(API, { signal: AbortSignal.timeout(10000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const { stats: s } = await res.json();
         window.__flarelyticsDaily = s.dailyViews || [];

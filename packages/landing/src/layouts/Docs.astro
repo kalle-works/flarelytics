@@ -1,5 +1,6 @@
 ---
 import Base from './Base.astro';
+import { DOCS } from '../lib/docs-nav';
 
 export interface Props {
   title: string;
@@ -11,14 +12,6 @@ export interface Props {
   /** Show the "Was this page helpful?" prompt. */
   feedback?: boolean;
 }
-
-const DOCS = [
-  { href: '/docs/getting-started', label: 'Getting Started', file: 'getting-started.astro' },
-  { href: '/docs/api', label: 'API Reference', file: 'api.astro' },
-  { href: '/docs/events', label: 'Events & Schema', file: 'events.astro' },
-  { href: '/docs/email-reports', label: 'Email Reports', file: 'email-reports.astro' },
-  { href: '/docs/playground/', label: 'Playground', file: 'playground.astro' },
-];
 
 const { title, description, path, toc, feedback = true } = Astro.props;
 const normalize = (p: string) => p.replace(/\/$/, '');
@@ -33,10 +26,6 @@ const editUrl = `https://github.com/kalle-works/flarelytics/edit/main/packages/l
 <Base title={`${title} — Flarelytics Docs`} description={description} path={path} section="docs">
   <style is:inline slot="head">
     .docs-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 3rem; padding: 2rem 0 1rem; align-items: start; }
-    .breadcrumb { padding: 1.25rem 0 0; font-family: var(--mono); font-size: 12px; color: var(--ink3); }
-    .breadcrumb a { color: var(--ink3); }
-    .breadcrumb a:hover { color: var(--accent-text); }
-    .breadcrumb span { margin: 0 0.4rem; }
     .sidebar { position: sticky; top: 1.5rem; }
     .sidebar-label { font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink3); margin-bottom: 0.75rem; }
     .sidebar-label + nav + .sidebar-label { margin-top: 2rem; }
@@ -50,6 +39,7 @@ const editUrl = `https://github.com/kalle-works/flarelytics/edit/main/packages/l
     .content ul { color: var(--ink2); padding-left: 1.25rem; margin-bottom: 1rem; }
     .content ul li { margin-bottom: 0.25rem; }
     .step { display: flex; gap: 1rem; margin-bottom: 0.5rem; }
+    .step > div { flex: 1; min-width: 0; }
     .step-num { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--accent-text); background: var(--accent-light); border-radius: 20px; padding: 2px 8px; white-space: nowrap; align-self: flex-start; margin-top: 3px; }
     .doc-feedback { margin-top: 3rem; padding: 1.5rem; border: 1px solid var(--border); border-radius: 6px; text-align: center; background: var(--card); }
     .doc-feedback p { font-family: var(--mono); font-size: 12px; color: var(--ink2); margin-bottom: 0.75rem; }

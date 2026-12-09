@@ -11,9 +11,11 @@ export interface Props {
   ogTitle?: string;
   ogDescription?: string;
   noindex?: boolean;
+  /** Load the Flarelytics tracker. Off for pages such as 404 whose paths are arbitrary. */
+  track?: boolean;
 }
 
-const { title, description, path, section, ogTitle, ogDescription, noindex = false } = Astro.props;
+const { title, description, path, section, ogTitle, ogDescription, noindex = false, track = true } = Astro.props;
 const url = new URL(path, 'https://flarelytics.dev').toString();
 const REPO = 'https://github.com/kalle-works/flarelytics';
 const current = (s: Props['section']) => (section === s ? 'page' : undefined);
@@ -84,6 +86,6 @@ const favicon =
     </div>
   </footer>
   <slot name="scripts" />
-  <script defer is:inline src="https://analytics.flarelytics.dev/tracker.js"></script>
+  {track && <script defer is:inline src="https://analytics.flarelytics.dev/tracker.js"></script>}
 </body>
 </html>

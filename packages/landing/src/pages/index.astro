@@ -251,7 +251,7 @@ const comparison: Array<{ feature: string; values: [string, string, string, stri
       <div class="hero-copy">
         <p>
           One Worker writes pageviews and events to Workers Analytics Engine. It sets no cookies, needs
-          no consent banner, and has no database or server to keep alive. The tracking script is under 2&nbsp;KB.
+          no consent banner, and leaves you no server to keep alive. The tracking script is under 2&nbsp;KB.
         </p>
         <div class="hero-actions">
           <a href="/docs/getting-started" class="btn btn-primary">Read the setup guide</a>
@@ -294,7 +294,7 @@ const comparison: Array<{ feature: string; values: [string, string, string, stri
     <h2 id="events-title">What the tracker records</h2>
     <p class="lede">
       Everything below is on by default except scroll depth and your own events. Each event is one
-      row in Analytics Engine, and 41 predefined queries read them back through
+      row in Analytics Engine, and 43 predefined queries read them back through
       <a href="/docs/api"><code>GET /query</code></a>.
     </p>
     <dl class="spec">
@@ -346,12 +346,13 @@ const comparison: Array<{ feature: string; values: [string, string, string, stri
     </p>
     <ol class="steps">
       <li class="step">
-        <div class="step-head">Deploy the Worker<p>Set your account_id and ALLOWED_ORIGINS in wrangler.toml first.</p></div>
+        <div class="step-head">Deploy the Worker<p>Fill in account_id and ALLOWED_ORIGINS, and create the resources wrangler.toml lists.</p></div>
         <div class="code-block">
           <div class="code-body">
             <div>git clone {REPO}.git</div>
             <div>cd flarelytics &amp;&amp; npm install</div>
             <div>cd packages/worker</div>
+            <div>cp wrangler.toml.example wrangler.toml</div>
             <div>npm run deploy <span class="code-comment"># builds the tracker, then wrangler deploy</span></div>
           </div>
         </div>

@@ -79,7 +79,7 @@
 - **Tables:** Monospace font for headers (uppercase, 10px, muted), tabular-nums for data
 - **Code blocks:** Dark bg (#1c1917), amber highlights for strings/success, gray for comments. The header bar (#292524) carries an optional file label in mono; no window-control dots. Lines don't wrap; long lines scroll.
 - **Callout (.note):** Accent-light bg, 1px #fde68a border, 6px radius. No thick colored side border.
-- **Spec list:** For enumerations like event types or setup steps: 2px-ink top rule, rows split by 1px borders, mono term in a fixed 180px column, description beside it. Collapses to one column under 760px. Preferred over grids of same-size cards.
+- **Spec list:** For enumerations like event types or setup steps: 1px ink top rule, rows split by 1px borders, mono term in a fixed 180px column, description beside it. Collapses to one column under 760px. Preferred over grids of same-size cards.
 - **Badges:** Amber light bg (#fffbeb), dark amber text (#92400e for WCAG AA 7.8:1), pill shape (border-radius: 20px), monospace font
 - **KPI cards:** Monospace label (uppercase, muted), large monospace value
 - **Progress/category bars:** Full-width track (border-light bg), filled bar (accent for positive data, stone-600 for secondary/filtered data), 2px radius. Label left, value right, monospace.

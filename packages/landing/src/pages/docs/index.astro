@@ -1,32 +1,6 @@
 ---
 import Base from '../../layouts/Base.astro';
-const sections = [
-  {
-    href: '/docs/getting-started',
-    label: 'Getting Started',
-    desc: 'Prerequisites, deploy the worker, add the tracking script, and verify everything works.',
-  },
-  {
-    href: '/docs/api',
-    label: 'API Reference',
-    desc: 'POST /track, GET /query with all 41 query names, parameters, and curl examples.',
-  },
-  {
-    href: '/docs/events',
-    label: 'Events & Schema',
-    desc: 'Built-in events, custom tracking with flarelytics.track(), and the Analytics Engine schema.',
-  },
-  {
-    href: '/docs/email-reports',
-    label: 'Email Reports',
-    desc: 'Weekly analytics digests: setup, recipient management, cron triggers, and test emails.',
-  },
-  {
-    href: '/docs/playground/',
-    label: 'Playground',
-    desc: 'Interactive API explorer — enter your worker URL and API key, run any query, and inspect results.',
-  },
-];
+import { DOCS as sections } from '../../lib/docs-nav';
 ---
 
 <Base
@@ -36,10 +10,6 @@ const sections = [
   section="docs"
 >
   <style is:inline slot="head">
-    .breadcrumb { padding: 1.25rem 0 0; font-family: var(--mono); font-size: 12px; color: var(--ink3); }
-    .breadcrumb a { color: var(--ink3); }
-    .breadcrumb a:hover { color: var(--accent-text); }
-    .breadcrumb span { margin: 0 0.4rem; }
     .page-header { padding: 2.5rem 0 2rem; }
     .page-header h1 { font-family: var(--display); font-size: 36px; font-weight: 900; letter-spacing: -0.03em; margin-bottom: 0.5rem; }
     .page-header p { color: var(--ink2); font-size: 16px; max-width: 560px; }

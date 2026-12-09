@@ -57,6 +57,8 @@ const queryGroups = [
       { name: 'custom-events' },
       { name: 'conversion-funnel' },
       { name: 'funnel-by-event', needsEventName: true },
+      { name: 'conversion-sources', needsEventName: true },
+      { name: 'event-properties', needsEventName: true },
     ],
   },
   {
@@ -197,11 +199,10 @@ const toc = [
     .optional-fields { display: none; }
     .optional-fields.visible { display: grid; }
     /* Code block */
-    .code-block { background: #1c1917; border-radius: 6px; overflow: hidden; margin: 0 0 1rem; }
-    .code-label { font-family: var(--mono); font-size: 10px; color: #78716c; }
-    .code-copy { font-family: var(--mono); font-size: 10px; color: #78716c; cursor: pointer; margin-left: auto; background: none; border: none; padding: 2px 6px; border-radius: 3px; transition: color 120ms, background 120ms; }
+    .code-block { margin: 0 0 1rem; }
+    .code-copy { font-family: var(--mono); font-size: 10px; color: #a8a29e; cursor: pointer; margin-left: auto; background: none; border: none; padding: 2px 6px; border-radius: 3px; transition: color 120ms, background 120ms; }
     .code-copy:hover { color: #d6d3d1; background: #3c3a38; }
-    .code-body { padding: 1rem 1.25rem; font-family: var(--mono); font-size: 0.8125rem; line-height: 1.8; color: #d6d3d1; overflow-x: auto; white-space: pre; }
+    .code-body { white-space: pre; }
     .code-key { color: #a8a29e; }
     .code-num { color: #86efac; }
     /* Results */
@@ -469,17 +470,25 @@ const toc = [
 
     updateOptionalFields();
 
-    // Syntax highlight JSON
+    // Syntax highlight JSON in one pass, so markup added for one token is never re-matched by another
+    const JSON_TOKEN = /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)/g;
+    const escapeHtml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     function highlightJson(obj) {
       const raw = JSON.stringify(obj, null, 2);
-      return raw
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(?=\s*:))/g, '<span class="code-key">$1</span>')
-        .replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*")/g, '<span class="code-string">$1</span>')
-        .replace(/\b(-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)\b/g, '<span class="code-num">$1</span>');
+      let html = '';
+      let last = 0;
+      for (const m of raw.matchAll(JSON_TOKEN)) {
+        html += escapeHtml(raw.slice(last, m.index));
+        if (m[1] !== undefined) {
+          html += `<span class="${m[2] ? 'code-key' : 'code-string'}">${escapeHtml(m[1])}</span>${m[2] ?? ''}`;
+        } else {
+          html += `<span class="code-num">${m[3]}</span>`;
+        }
+        last = m.index + m[0].length;
+      }
+      return html + escapeHtml(raw.slice(last));
     }
+    let lastJson = '';
 
     // Run query
     btnRun.addEventListener('click', async () => {
@@ -516,6 +525,7 @@ const toc = [
           responseRows.textContent = '';
         }
 
+        lastJson = JSON.stringify(body, null, 2);
         jsonOutput.innerHTML = highlightJson(body);
 
         if (!res.ok) {
@@ -546,7 +556,7 @@ const toc = [
       });
     }
     copyCurl.addEventListener('click', () => copyText(curlOutput.textContent, copyCurl));
-    copyJson.addEventListener('click', () => copyText(jsonOutput.textContent, copyJson));
+    copyJson.addEventListener('click', () => copyText(lastJson, copyJson));
 
     // Quick examples
     const examples = {
