@@ -1,0 +1,95 @@
+name: Release
+
+# release-please opens one release PR per package from Conventional Commits.
+# Merging a release PR creates the tag and GitHub release, and the publish jobs
+# below run in this same workflow: tags and releases created with GITHUB_TOKEN
+# do not trigger other workflows, so a separate tag-triggered publish workflow
+# would never start.
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: kalle-works-amd64-small
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      tracker_released: ${{ steps.rp.outputs['packages/tracker--release_created'] }}
+      tracker_sha: ${{ steps.rp.outputs['packages/tracker--sha'] }}
+      cli_released: ${{ steps.rp.outputs['packages/create-flarelytics--release_created'] }}
+      cli_sha: ${{ steps.rp.outputs['packages/create-flarelytics--sha'] }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: rp
+        with:
+          # Release PRs opened with GITHUB_TOKEN do not trigger the required
+          # `check` workflow. A fine-grained PAT or GitHub App token stored as
+          # RELEASE_PLEASE_TOKEN fixes that; fall back to GITHUB_TOKEN until it
+          # exists.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish-tracker:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.tracker_released == 'true' }}
+    runs-on: kalle-works-amd64-small
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tracker_sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+        working-directory: packages/tracker
+      - run: npm run test
+        working-directory: packages/tracker
+      # The build already runs the size gate; repeating it here keeps the
+      # check explicit and fails the publish if the bundle exceeds its budget.
+      - run: npm run size
+        working-directory: packages/tracker
+      # No --provenance: it needs a GitHub-hosted runner identity.
+      - run: npm publish --access public
+        working-directory: packages/tracker
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # Publishing create-flarelytics stays off until the repository variable
+  # PUBLISH_CREATE_FLARELYTICS is set to 'true' (Settings > Variables).
+  publish-create-flarelytics:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.cli_released == 'true' && vars.PUBLISH_CREATE_FLARELYTICS == 'true' }}
+    runs-on: kalle-works-amd64-small
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.cli_sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+        working-directory: packages/create-flarelytics
+      - run: npm run test
+        working-directory: packages/create-flarelytics
+      - run: npm publish --access public
+        working-directory: packages/create-flarelytics
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
