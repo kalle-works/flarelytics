@@ -71,6 +71,12 @@ describe('QUERY_TEMPLATES (table-driven)', () => {
         expect(sql).not.toMatch(/\bCOUNT\(\s*\)/i);
       });
 
+      it('guards every division by the sample sum against zero rows (no NaN)', () => {
+        const divisions = (sql.match(/\/\s*SUM\(_sample_interval\)/g) || []).length;
+        const guards = (sql.match(/if\(SUM\(_sample_interval\) > 0,/g) || []).length;
+        expect(guards).toBe(divisions);
+      });
+
       it('contains no unescaped raw input: every placeholder interpolated, quoting stays balanced', () => {
         expect(sql).not.toContain('${');
         const quoteCount = (sql.match(/'/g) || []).length;

@@ -10,6 +10,15 @@ import { RESERVED_EVENTS } from '../track';
 // emit themselves (pageview, timing, scroll_depth, outbound, bot_hit).
 const CUSTOM_EVENT = `blob4 NOT IN (${[...RESERVED_EVENTS].map((e) => `'${e}'`).join(', ')})`;
 
+/**
+ * `numerator / SUM(_sample_interval)`, or 0 when no rows match (0/0 would
+ * be NaN). Uses if() rather than NULLIF: if() is the only conditional the
+ * Analytics Engine SQL reference documents, and it has no NULL literal.
+ */
+function perSampledEvent(numerator: string): string {
+  return `if(SUM(_sample_interval) > 0, ${numerator} / SUM(_sample_interval), 0)`;
+}
+
 // Query filter support — maps ?filter[key]=value params to SQL WHERE clauses.
 // Values are validated against strict patterns before use; single quotes are
 // also escaped as a second layer of defence against SQL injection.
@@ -237,7 +246,7 @@ export const QUERY_TEMPLATES: Record<string, {
     description: 'Average time on page in seconds',
     sql: (ds, p, site) => `
       SELECT blob1 AS path,
-        ROUND(SUM(_sample_interval * double2) / SUM(_sample_interval), 0) AS avg_seconds,
+        ROUND(${perSampledEvent('SUM(_sample_interval * double2)')}, 0) AS avg_seconds,
         SUM(_sample_interval) AS sessions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}'
@@ -252,7 +261,7 @@ export const QUERY_TEMPLATES: Record<string, {
         SELECT blob1 AS path,
           sumIf(_sample_interval, double2 < ${threshold}) AS bounced,
           SUM(_sample_interval) AS sessions,
-          ROUND(sumIf(_sample_interval, double2 < ${threshold}) * 100.0 / SUM(_sample_interval), 1) AS bounce_pct
+          ROUND(${perSampledEvent(`sumIf(_sample_interval, double2 < ${threshold}) * 100.0`)}, 1) AS bounce_pct
         FROM ${ds}
         WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}'
         GROUP BY path ORDER BY sessions DESC LIMIT 20
@@ -295,7 +304,7 @@ export const QUERY_TEMPLATES: Record<string, {
     description: 'Average time on page for a specific page (?page=/your/path)',
     requiresPage: true,
     sql: (ds, p, site, _eventName, page) => `
-      SELECT ROUND(SUM(_sample_interval * double2) / SUM(_sample_interval), 0) AS avg_seconds,
+      SELECT ROUND(${perSampledEvent('SUM(_sample_interval * double2)')}, 0) AS avg_seconds,
         SUM(_sample_interval) AS sessions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}' AND blob1 = '${page}'
@@ -508,7 +517,7 @@ export const QUERY_TEMPLATES: Record<string, {
       SELECT blob4 AS event,
         ROUND(SUM(_sample_interval * double3), 2) AS revenue,
         SUM(_sample_interval * double1) AS count,
-        ROUND(SUM(_sample_interval * double3) / SUM(_sample_interval), 2) AS avg_value
+        ROUND(${perSampledEvent('SUM(_sample_interval * double3)')}, 2) AS avg_value
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND double3 > 0 AND blob10 = '${site}'
       GROUP BY event ORDER BY revenue DESC LIMIT 20
