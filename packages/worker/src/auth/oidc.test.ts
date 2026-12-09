@@ -81,8 +81,9 @@ describe('verifyIdToken claims and signing key', () => {
     return { kid, priv: pair.privateKey, jwk: { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y, kid, use: 'sig', alg: 'ES256' } };
   }
 
-  async function signToken(key: SigningKey, payload: Record<string, unknown>): Promise<string> {
-    const h = base64urlEncode(utf8ToBytes(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: key.kid })));
+  async function signToken(key: SigningKey, payload: Record<string, unknown>, { withKid = true } = {}): Promise<string> {
+    const header = withKid ? { alg: 'ES256', typ: 'JWT', kid: key.kid } : { alg: 'ES256', typ: 'JWT' };
+    const h = base64urlEncode(utf8ToBytes(JSON.stringify(header)));
     const p = base64urlEncode(utf8ToBytes(JSON.stringify(payload)));
     // WebCrypto ECDSA emits the raw 64-byte r||s form JWS uses.
     const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key.priv, utf8ToBytes(`${h}.${p}`)));
@@ -156,6 +157,27 @@ describe('verifyIdToken claims and signing key', () => {
       expect(verified.sub).toBe('user-1');
       expect(idp.jwksInits).toHaveLength(2);
       expect((idp.jwksInits[1] as { cache?: string }).cache).toBe('no-store');
+    } finally { idp.restore(); }
+  });
+
+  it('accepts a token without a kid when the JWKS holds exactly one EC signing key', async () => {
+    const key = await makeSigningKey('only');
+    const idp = provider([[key]]);
+    try {
+      const token = await signToken(key, claims(idp.issuer), { withKid: false });
+      const verified = await verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      expect(verified.sub).toBe('user-1');
+    } finally { idp.restore(); }
+  });
+
+  it('rejects a token without a kid when the JWKS holds two EC signing keys (no guessing)', async () => {
+    const signer = await makeSigningKey('a');
+    const other = await makeSigningKey('b');
+    // The signer's key is listed second, so picking the first EC key would fail on the signature, not on the kid rule.
+    const idp = provider([[other, signer]]);
+    try {
+      const token = await signToken(signer, claims(idp.issuer), { withKid: false });
+      await expect(verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' })).rejects.toThrow(/no kid/);
     } finally { idp.restore(); }
   });
 

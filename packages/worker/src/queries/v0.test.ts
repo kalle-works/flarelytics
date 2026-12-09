@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { QUERY_TEMPLATES, PERIOD_MAP, FILTER_BLOB, injectFilters } from './v0';
 import { parseFilters as parseFiltersGuard, FILTER_BLOB as FILTER_BLOB_GUARD, FILTER_PATTERN as FILTER_PATTERN_GUARD } from './v0';
-import { RESERVED_EVENTS } from '../track';
 
 // Fixed fixtures for every template call — none contain characters (quotes)
 // that would need escaping, since real callers validate site/page/event_name
@@ -140,6 +139,18 @@ describe('historical internal referral exclusion', () => {
   });
 });
 
+describe('time-on-page averages', () => {
+  // The average must come from timing rows only, each weighted by how many
+  // events it stands for under sampling.
+  for (const name of ['page-timing', 'timing-by-page']) {
+    it(`${name} averages timing rows weighted by _sample_interval`, () => {
+      const sql = QUERY_TEMPLATES[name].sql(FIXTURE_DATASET, FIXTURE_PERIOD, FIXTURE_SITE, FIXTURE_EVENT, FIXTURE_PAGE);
+      expect(sql).toMatch(/WHERE[^]*blob4 = 'timing'/);
+      expect(sql).toContain('SUM(_sample_interval * double2)');
+    });
+  }
+});
+
 describe('custom-event queries exclude every reserved event', () => {
   // timing, scroll_depth and bot_hit rows are written by the tracker/worker,
   // not by site code; counting them as custom events or conversions inflates
@@ -150,7 +161,8 @@ describe('custom-event queries exclude every reserved event', () => {
       const excluded = sql.match(/blob4 NOT IN \(([^)]*)\)/);
       expect(excluded, 'no blob4 NOT IN (...) clause').not.toBeNull();
       const names = excluded![1].split(',').map((e) => e.trim().replace(/'/g, ''));
-      for (const reserved of RESERVED_EVENTS) expect(names).toContain(reserved);
+      // Literal on purpose: a name dropped from RESERVED_EVENTS must fail here too.
+      for (const reserved of ['pageview', 'outbound', 'timing', 'scroll_depth', 'bot_hit']) expect(names).toContain(reserved);
     });
   }
 });
