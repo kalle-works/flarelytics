@@ -237,8 +237,8 @@ export const QUERY_TEMPLATES: Record<string, {
     description: 'Average time on page in seconds',
     sql: (ds, p, site) => `
       SELECT blob1 AS path,
-        ROUND(AVG(_sample_interval * double2), 0) AS avg_seconds,
-        COUNT() AS sessions
+        ROUND(SUM(_sample_interval * double2) / SUM(_sample_interval), 0) AS avg_seconds,
+        SUM(_sample_interval) AS sessions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}'
       GROUP BY path ORDER BY sessions DESC LIMIT 20
@@ -251,8 +251,8 @@ export const QUERY_TEMPLATES: Record<string, {
       return `
         SELECT blob1 AS path,
           sumIf(_sample_interval, double2 < ${threshold}) AS bounced,
-          COUNT() AS sessions,
-          ROUND(sumIf(_sample_interval, double2 < ${threshold}) * 100.0 / COUNT(), 1) AS bounce_pct
+          SUM(_sample_interval) AS sessions,
+          ROUND(sumIf(_sample_interval, double2 < ${threshold}) * 100.0 / SUM(_sample_interval), 1) AS bounce_pct
         FROM ${ds}
         WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}'
         GROUP BY path ORDER BY sessions DESC LIMIT 20
@@ -295,7 +295,8 @@ export const QUERY_TEMPLATES: Record<string, {
     description: 'Average time on page for a specific page (?page=/your/path)',
     requiresPage: true,
     sql: (ds, p, site, _eventName, page) => `
-      SELECT ROUND(AVG(_sample_interval * double2), 0) AS avg_seconds, COUNT() AS sessions
+      SELECT ROUND(SUM(_sample_interval * double2) / SUM(_sample_interval), 0) AS avg_seconds,
+        SUM(_sample_interval) AS sessions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}' AND blob1 = '${page}'
     `,
@@ -507,7 +508,7 @@ export const QUERY_TEMPLATES: Record<string, {
       SELECT blob4 AS event,
         ROUND(SUM(_sample_interval * double3), 2) AS revenue,
         SUM(_sample_interval * double1) AS count,
-        ROUND(AVG(_sample_interval * double3), 2) AS avg_value
+        ROUND(SUM(_sample_interval * double3) / SUM(_sample_interval), 2) AS avg_value
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND double3 > 0 AND blob10 = '${site}'
       GROUP BY event ORDER BY revenue DESC LIMIT 20

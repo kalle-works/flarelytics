@@ -63,6 +63,14 @@ describe('QUERY_TEMPLATES (table-driven)', () => {
         });
       }
 
+      // Analytics Engine samples at high volume: each row then stands for
+      // _sample_interval events. AVG() and COUNT() over sampled rows give
+      // unweighted (wrong) answers; aggregates must weight by _sample_interval.
+      it('uses no unweighted AVG() or COUNT() aggregate', () => {
+        expect(sql).not.toMatch(/\bAVG\(/i);
+        expect(sql).not.toMatch(/\bCOUNT\(\s*\)/i);
+      });
+
       it('contains no unescaped raw input: every placeholder interpolated, quoting stays balanced', () => {
         expect(sql).not.toContain('${');
         const quoteCount = (sql.match(/'/g) || []).length;
