@@ -168,14 +168,17 @@ describe('DELETE /admin/sites', () => {
     expect(body.sites).toContain('https://example.com');
   });
 
-  it('refuses (409) to remove an origin configured in ALLOWED_ORIGINS, which stays allowed for /track', async () => {
+  it('drops the KV copy of an env origin but answers 409 because ALLOWED_ORIGINS still lists it', async () => {
     const env = makeEnv();
+    // Older releases seeded KV with a copy of the env list.
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://example.com', 'https://kiiru.fi', 'https://api-added.com']));
     const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
       method: 'DELETE',
       headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
       body: JSON.stringify({ origin: 'https://example.com' }),
     }), env, {} as ExecutionContext);
     expect(res.status).toBe(409);
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://kiiru.fi', 'https://api-added.com']);
     const { ctx } = makeCtx();
     const track = await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: 'https://example.com' }), env, ctx);
     expect(track.status).toBe(204);

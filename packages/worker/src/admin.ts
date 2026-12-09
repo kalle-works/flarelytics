@@ -138,7 +138,8 @@ export function normalizeHostname(input: string | undefined): string | null {
 /**
  * Legacy X-API-Key path: CRUD over the runtime (KV) part of the /track CORS
  * list. Responses list the effective allowlist (env + KV). Origins configured
- * in the ALLOWED_ORIGINS env var are config and cannot be removed here.
+ * in the ALLOWED_ORIGINS env var are config: DELETE removes the KV copy but
+ * answers 409 while the env var still lists the origin.
  */
 async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
   if (request.method === 'GET') {
@@ -167,13 +168,17 @@ async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<s
     return Response.json({ sites: await fetchAllowedOrigins(env) }, { headers: cors });
   }
 
-  // DELETE
+  // DELETE. Always drop the KV copy: older releases copied the whole env
+  // list into KV, and that copy would keep an origin allowed after it is
+  // removed from wrangler.toml.
+  await removeKvAllowedOrigins(env.SITE_CONFIG, [origin]);
+  const sites = await fetchAllowedOrigins(env);
   if (envAllowedOrigins(env).includes(origin)) {
     return Response.json({
-      error: 'origin is configured in ALLOWED_ORIGINS',
-      hint: 'Origins from the ALLOWED_ORIGINS env var are deploy config. Remove it from wrangler.toml and redeploy.',
+      error: 'origin is still configured in ALLOWED_ORIGINS',
+      hint: 'Removed from the runtime (KV) list, but the ALLOWED_ORIGINS env var still lists it, so /track keeps accepting it. Remove it from wrangler.toml and redeploy.',
+      sites,
     }, { status: 409, headers: cors });
   }
-  await removeKvAllowedOrigins(env.SITE_CONFIG, [origin]);
-  return Response.json({ sites: await fetchAllowedOrigins(env) }, { headers: cors });
+  return Response.json({ sites }, { headers: cors });
 }
