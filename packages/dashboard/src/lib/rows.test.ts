@@ -168,14 +168,21 @@ describe('exportTable', () => {
 
 describe('renderTableRowsHtml', () => {
   it('puts filter values in data attributes of a real button, never in an onclick handler', () => {
-    const html = renderTableRowsHtml(
-      [{ country: `');alert(1);('`, views: 5 }],
-      [{ key: 'country', filter: 'country' }, { key: 'views', align: 'right', fmt: 'num' }],
-      { views: 5 }
-    );
+    const html = renderTableRowsHtml([{ country: 'FI', views: 5 }], [{ key: 'country', filter: 'country' }], {});
     expect(html).not.toContain('onclick=');
-    expect(html).toContain('<button type="button" class="cell-filter"');
-    expect(html).toContain('data-filter-val="&#39;);alert(1);(&#39;"');
+    expect(html).toContain('<button type="button" class="cell-filter" data-filter-key="country" data-filter-val="FI">');
+  });
+
+  it('escapes a hostile value that cannot become a filter', () => {
+    const html = renderTableRowsHtml([{ country: `');alert(1);('` }], [{ key: 'country', filter: 'country' }], {});
+    expect(html).not.toContain(`');alert(1);('`);
+    expect(html).not.toContain('<button');
+  });
+
+  it('leaves a value the worker would ignore as plain text, not a filter button', () => {
+    const html = renderTableRowsHtml([{ country: 'Finland' }], [{ key: 'country', filter: 'country' }], {});
+    expect(html).not.toContain('cell-filter');
+    expect(html).toContain('Finland');
   });
 
   it('loads no third-party resources for referrer hostnames', () => {
@@ -209,6 +216,14 @@ describe('renderTopPageRowHtml', () => {
 });
 
 describe('renderTopStoryRowHtml', () => {
+  it('escapes the path into a data-path attribute and emits no inline handler', () => {
+    const maliciousPath = `');alert(1);('`;
+    const html = renderTopStoryRowHtml({ path: maliciousPath, views: 1, visitors: 1 }, 50);
+    expect(html).not.toContain('onclick');
+    expect(html).toContain('data-path="&#39;);alert(1);(&#39;"');
+    expect(html).not.toContain(maliciousPath);
+  });
+
   it('renders the relative-views bar at the given percentage', () => {
     const html = renderTopStoryRowHtml({ path: '/a/x', views: 5, visitors: 2 }, 40);
     expect(html).toContain('width:40%');

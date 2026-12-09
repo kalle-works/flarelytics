@@ -8,6 +8,7 @@
 // renderTopStoryRowHtml, which is the fix for the stored-XSS finding.
 import { esc } from './escape';
 import { num, fmtCurrency, fmtSeconds } from './format';
+import { isValidFilterValue } from './filters';
 
 export type Row = Record<string, unknown>;
 export type QueryResponse = Row[] | { data?: Row[] } | null | undefined;
@@ -179,7 +180,9 @@ export function renderTableRowsHtml(r: Row[], cols: ColumnSpec[], maxVals: Recor
       }
 
       const rawVal = v == null ? '' : String(v);
-      if (c.filter && rawVal) {
+      // Only values the worker will actually apply become buttons; anything else
+      // stays plain text instead of promising a filter that is silently ignored.
+      if (c.filter && rawVal && isValidFilterValue(c.filter, rawVal)) {
         inner =
           '<button type="button" class="cell-filter" data-filter-key="' + esc(c.filter) +
           '" data-filter-val="' + esc(rawVal) + '">' + inner + '</button>';

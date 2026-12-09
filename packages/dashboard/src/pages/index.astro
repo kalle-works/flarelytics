@@ -488,6 +488,7 @@ import {
   renderTopStoryRowHtml,
 } from '../lib/rows';
 import { summarizeBotCategories } from '../lib/bots';
+import { isValidFilterValue, isValidEventName } from '../lib/filters';
 import { createLoadGuard } from '../lib/load-guard';
 import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
@@ -561,6 +562,7 @@ var FILTER_LABELS = {
 };
 
 function setFilter(key, value) {
+  if (!isValidFilterValue(key, value)) return; // the worker would ignore it
   activeFilters[key] = value;
   renderFilterBar();
   loadAll();
@@ -1140,7 +1142,9 @@ function renderDeviceBadges(data) {
   el.innerHTML = r.map(function(row) {
     var pct = total > 0 ? Math.round((parseFloat(row.views) || 0) / total * 100) : 0;
     var active = activeFilters.device === row.device;
-    return '<button type="button" class="device-badge' + (active ? ' active' : '') + '" data-filter-key="device" data-filter-val="' + esc(row.device) + '">' + esc(row.device) + ' ' + pct + '%</button>';
+    var label = esc(row.device) + ' ' + pct + '%';
+    if (!isValidFilterValue('device', String(row.device))) return '<span class="device-badge">' + label + '</span>';
+    return '<button type="button" class="device-badge' + (active ? ' active' : '') + '" data-filter-key="device" data-filter-val="' + esc(row.device) + '">' + label + '</button>';
   }).join('');
 }
 

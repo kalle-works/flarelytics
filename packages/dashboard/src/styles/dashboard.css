@@ -510,7 +510,8 @@ body {
   border-bottom: 1px solid transparent;
   padding: 0;
 }
-.device-badge:hover { color: var(--accent-text); }
+span.device-badge { cursor: default; }
+button.device-badge:hover { color: var(--accent-text); }
 .device-badge.active { color: var(--accent-text); border-bottom-color: var(--accent); }
 
 /* ---- Bars, funnel, live ------------------------------------------------ */
