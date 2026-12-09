@@ -28,7 +28,7 @@
  */
 
 import { base64urlEncode, randomBytes } from './crypto';
-import { addKvAllowedOrigins, removeKvAllowedOrigins } from '../allowed-origins';
+import { addKvAllowedOrigins, removeKvAllowedOrigins, assertKvAllowedOriginsWritable } from '../allowed-origins';
 import { bareHostname } from '../hostname';
 
 const CLAIM_TTL_SECS = 30 * 24 * 60 * 60; // pending claims expire after 30 days
@@ -138,20 +138,30 @@ export async function verifySite(
 
 /**
  * Remove a site from an org and release its global ownership + any pending
- * claim. When this org is the current owner, also releases the hostname's
- * origin from the global /track CORS allowlist that verifySite granted —
- * otherwise /track keeps accepting (and billing) events for a site no org
- * can query anymore.
+ * claim. Once no org owns the hostname, also releases the /track origins that
+ * verifySite granted; otherwise /track keeps accepting (and billing) events
+ * for a site no org can query anymore.
+ *
+ * Throws CorruptAllowedOriginsError before writing anything if the origin
+ * list cannot be updated. The org's list entry is written last, so a call
+ * that fails halfway can be retried and still releases the origins.
  */
 export async function removeSite(kv: KVNamespace, orgId: string, hostname: string): Promise<OrgSite[]> {
   hostname = bareHostname(hostname);
-  const sites = (await listSites(kv, orgId)).filter((s) => s.hostname !== hostname);
-  await kv.put(orgKey(orgId), JSON.stringify(sites));
-  if ((await siteOwner(kv, hostname)) === orgId) {
-    await kv.delete(ownerKey(hostname));
-    // Stop accepting /track events for a site no org owns anymore.
+  await assertKvAllowedOriginsWritable(kv);
+  const listed = await listSites(kv, orgId);
+  const wasListed = listed.some((s) => s.hostname === hostname);
+  const owned = (await siteOwner(kv, hostname)) === orgId;
+  if (owned) await kv.delete(ownerKey(hostname));
+  // Release on "no bare owner key left", not on "released in this call", so a
+  // retry after a failure releases too. Requiring a stake (owned or listed)
+  // keeps an org from revoking origins of a site it never had, such as one
+  // added through the X-API-Key API.
+  if ((owned || wasListed) && !(await siteOwner(kv, hostname))) {
     await removeKvAllowedOrigins(kv, siteOrigins(hostname));
   }
+  const sites = listed.filter((s) => s.hostname !== hostname);
+  await kv.put(orgKey(orgId), JSON.stringify(sites));
   await kv.delete(claimKey(orgId, hostname));
   return sites;
 }

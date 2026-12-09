@@ -69,6 +69,14 @@ async function readKvAllowedOriginsForWrite(kv: KVNamespace): Promise<string[]> 
   return parsed;
 }
 
+/**
+ * Throws CorruptAllowedOriginsError when a later add or remove would refuse to
+ * write. Lets a multi-step change check this before its first write.
+ */
+export async function assertKvAllowedOriginsWritable(kv: KVNamespace): Promise<void> {
+  await readKvAllowedOriginsForWrite(kv);
+}
+
 /** Add origins to the KV list. Writes only when something changed. Throws CorruptAllowedOriginsError on a corrupt value. */
 export async function addKvAllowedOrigins(kv: KVNamespace, origins: string[]): Promise<string[]> {
   const current = await readKvAllowedOriginsForWrite(kv);

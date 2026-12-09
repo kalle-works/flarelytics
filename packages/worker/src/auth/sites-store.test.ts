@@ -4,6 +4,7 @@ import {
   SiteConflictError, NoClaimError, VerificationError,
   type PendingClaim,
 } from './sites-store';
+import { CorruptAllowedOriginsError } from '../allowed-origins';
 
 function mockKV() {
   const store = new Map<string, string>();
@@ -148,6 +149,32 @@ describe('removeSite', () => {
     const origins = JSON.parse(store.get('allowed_origins')!);
     expect(origins).not.toContain('https://a.com');
     expect(origins).toContain('https://b.com');
+  });
+
+  it('changes nothing when the origin list is corrupt, so no half-removed site is left behind', async () => {
+    const { kv, store } = mockKV();
+    store.set('site_owner:a.com', 'org-1');
+    store.set('org:org-1:sites', JSON.stringify([{ hostname: 'a.com', label: 'A' }]));
+    store.set('allowed_origins', '["https://a.com"');
+    await expect(removeSite(kv, 'org-1', 'a.com')).rejects.toBeInstanceOf(CorruptAllowedOriginsError);
+    expect(store.get('site_owner:a.com')).toBe('org-1');
+    expect(JSON.parse(store.get('org:org-1:sites')!)).toEqual([{ hostname: 'a.com', label: 'A' }]);
+  });
+
+  it('releases the origins on a retry after the owner key is already gone', async () => {
+    // A previous call deleted site_owner:a.com and then failed.
+    const { kv, store } = mockKV();
+    store.set('org:org-1:sites', JSON.stringify([{ hostname: 'a.com', label: 'A' }]));
+    store.set('allowed_origins', JSON.stringify(['https://a.com', 'https://www.a.com', 'https://b.com']));
+    await removeSite(kv, 'org-1', 'a.com');
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual(['https://b.com']);
+  });
+
+  it('leaves the origins of a site the org never had (e.g. added through X-API-Key) alone', async () => {
+    const { kv, store } = mockKV();
+    store.set('allowed_origins', JSON.stringify(['https://api-added.com']));
+    await removeSite(kv, 'org-1', 'api-added.com');
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual(['https://api-added.com']);
   });
 
   it('does not release ownership held by a different org', async () => {
