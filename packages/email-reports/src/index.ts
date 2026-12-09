@@ -99,9 +99,15 @@ function num(n: number | string | null | undefined): string {
   return Math.round(Number(n)).toLocaleString('en-US');
 }
 
+// Week-over-week change as a percentage: (current − previous) / previous.
+// A zero baseline has no meaningful percentage, so it reports 0 here.
+function relativeChange(current: number, previous: number): number {
+  return previous > 0 ? ((current - previous) / previous) * 100 : 0;
+}
+
 function pctChange(current: number, previous: number): string {
   if (previous === 0) return current > 0 ? '+∞' : '0%';
-  const change = ((current - previous) / previous) * 100;
+  const change = relativeChange(current, previous);
   const sign = change > 0 ? '+' : '';
   return `${sign}${change.toFixed(1)}%`;
 }
@@ -193,8 +199,6 @@ export async function generateReport(
 ): Promise<{ subject: string; html: string; text: string }> {
   // Fetch current and previous period data
   const outcomes = await Promise.all([
-    queryAnalytics(env, 'daily-views', '7d'),
-    queryAnalytics(env, 'daily-unique-visitors', '7d'),
     queryAnalytics(env, 'top-pages', '7d'),
     queryAnalytics(env, 'referrers', '7d'),
     queryAnalytics(env, 'countries', '7d'),
@@ -209,14 +213,12 @@ export async function generateReport(
   // indistinguishable from a quiet week once it has been summed.
   const queriesFailed = outcomes.some((o) => o.failed);
   const [
-    dailyViews,
-    dailyVisitors,
     topPages,
     referrers,
     countries,
     customEvents,
-    prevDailyViews,
-    prevDailyVisitors,
+    dailyViews30d,
+    dailyVisitors30d,
     botHits,
     botHitsTotal,
   ] = outcomes.map((o) => o.rows);
@@ -227,13 +229,22 @@ export async function generateReport(
   // whole calendar days and cannot overlap (see currentWeekWindow).
   const { start: curWeekStart, end: curWeekEnd } = currentWeekWindow(now);
   const { start: prevWeekStart, end: prevWeekEnd } = previousWeekWindow(now);
-  const totalViews = sumInWeek(prevDailyViews, 'views', curWeekStart, curWeekEnd);
-  const totalVisitors = sumInWeek(prevDailyVisitors, 'unique_visitors', curWeekStart, curWeekEnd);
-  const prevViews = sumInWeek(prevDailyViews, 'views', prevWeekStart, prevWeekEnd);
-  const prevVisitors = sumInWeek(prevDailyVisitors, 'unique_visitors', prevWeekStart, prevWeekEnd);
+  const totalViews = sumInWeek(dailyViews30d, 'views', curWeekStart, curWeekEnd);
+  const totalVisitors = sumInWeek(dailyVisitors30d, 'unique_visitors', curWeekStart, curWeekEnd);
+  const prevViews = sumInWeek(dailyViews30d, 'views', prevWeekStart, prevWeekEnd);
+  const prevVisitors = sumInWeek(dailyVisitors30d, 'unique_visitors', prevWeekStart, prevWeekEnd);
 
   const viewsDelta = pctChange(totalViews, prevViews);
   const visitorsDelta = pctChange(totalVisitors, prevVisitors);
+  const viewsChangeNum = relativeChange(totalViews, prevViews);
+  const visitorsChangeNum = relativeChange(totalVisitors, prevVisitors);
+
+  // Each delta is colored by its own metric. A failed query shows "—" in its
+  // tile and no delta, so a fabricated "0%" never sits next to it.
+  const deltaLine = (change: number, text: string) =>
+    queriesFailed
+      ? ''
+      : `<div style="font-size:12px;color:${change >= 0 ? '#16a34a' : '#dc2626'};">${text}</div>`;
 
   const siteName = env.SITE_NAME || 'Your Site';
   const siteUrl = env.SITE_URL || '';
@@ -247,7 +258,6 @@ export async function generateReport(
   // Detect anomalies (>30% change), but only once the baseline is large
   // enough that the swing means something (see MIN_SAMPLE_FOR_ANOMALY).
   const anomalies: string[] = [];
-  const viewsChangeNum = prevViews > 0 ? ((totalViews - prevViews) / prevViews) * 100 : 0;
   if (prevViews >= MIN_SAMPLE_FOR_ANOMALY) {
     if (viewsChangeNum > 30) anomalies.push(`Traffic spike: pageviews up ${viewsDelta} vs last week`);
     if (viewsChangeNum < -30) anomalies.push(`Traffic drop: pageviews down ${viewsDelta} vs last week`);
@@ -268,13 +278,28 @@ export async function generateReport(
 
   <!-- Header -->
   <div style="text-align:center;padding:16px 0 24px;">
-    <div style="display:inline-block;width:32px;height:32px;background:#dc6b14;border-radius:6px;"></div>
-    <h1 style="margin:8px 0 0;font-size:20px;color:#1a1a1a;">Weekly Report</h1>
-    <p style="margin:4px 0 0;font-size:13px;color:#8a8a8a;">${escapeHtml(siteName)} — Last 7 days</p>
+    <!-- Logo mark (DESIGN.md): 32px dark tile with three amber bars. Built from a table because many mail clients block inline SVG. -->
+    <table role="presentation" width="32" height="32" cellpadding="0" cellspacing="0" border="0" align="center" style="width:32px;height:32px;margin:0 auto;">
+      <tr>
+        <td width="32" height="32" align="center" valign="middle" style="width:32px;height:32px;background:#1c1917;border-radius:6px;font-size:0;line-height:0;">
+          <table role="presentation" width="21" cellpadding="0" cellspacing="0" border="0" align="center">
+            <tr>
+              <td valign="bottom" width="5" height="12" style="width:5px;height:12px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td>
+              <td width="3" style="width:3px;font-size:0;line-height:0;">&nbsp;</td>
+              <td valign="bottom" width="5" height="16" style="width:5px;height:16px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td>
+              <td width="3" style="width:3px;font-size:0;line-height:0;">&nbsp;</td>
+              <td valign="bottom" width="5" height="8" style="width:5px;height:8px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+    <h1 style="margin:8px 0 0;font-size:20px;color:#1c1917;">Weekly Report</h1>
+    <p style="margin:4px 0 0;font-size:13px;color:#78716c;">${escapeHtml(siteName)} — Last 7 days</p>
   </div>
 ${queriesFailed ? `
   <!-- Data could not be read -->
-  <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:4px;padding:12px 14px;margin-bottom:24px;">
+  <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:12px 14px;margin-bottom:24px;">
     <div style="font-size:13px;font-weight:600;color:#991b1b;">These numbers could not be read.</div>
     <div style="font-size:13px;color:#991b1b;margin-top:4px;">
       At least one query to the analytics worker failed, so the figures below are missing rather than zero.
@@ -283,47 +308,47 @@ ${queriesFailed ? `
   </div>` : ''}
   <!-- KPI Cards -->
   <div style="display:flex;gap:12px;margin-bottom:24px;">
-    <div style="flex:1;background:white;border:1px solid #e5e5e3;border-radius:4px;padding:12px;">
-      <div style="font-size:11px;color:#8a8a8a;text-transform:uppercase;letter-spacing:0.05em;">Pageviews</div>
-      <div style="font-size:24px;font-weight:700;color:#1a1a1a;">${queriesFailed ? '—' : num(totalViews)}</div>
-      <div style="font-size:12px;color:${viewsChangeNum >= 0 ? '#16a34a' : '#dc2626'};">${viewsDelta}</div>
+    <div style="flex:1;background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
+      <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;">Pageviews</div>
+      <div style="font-size:24px;font-weight:700;color:#1c1917;">${queriesFailed ? '—' : num(totalViews)}</div>
+      ${deltaLine(viewsChangeNum, viewsDelta)}
     </div>
-    <div style="flex:1;background:white;border:1px solid #e5e5e3;border-radius:4px;padding:12px;">
-      <div style="font-size:11px;color:#8a8a8a;text-transform:uppercase;letter-spacing:0.05em;">Visitors</div>
-      <div style="font-size:24px;font-weight:700;color:#1a1a1a;">${queriesFailed ? '—' : num(totalVisitors)}</div>
-      <div style="font-size:12px;color:${viewsChangeNum >= 0 ? '#16a34a' : '#dc2626'};">${visitorsDelta}</div>
+    <div style="flex:1;background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
+      <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;">Visitors</div>
+      <div style="font-size:24px;font-weight:700;color:#1c1917;">${queriesFailed ? '—' : num(totalVisitors)}</div>
+      ${deltaLine(visitorsChangeNum, visitorsDelta)}
     </div>
-    <div style="flex:1;background:white;border:1px solid #e5e5e3;border-radius:4px;padding:12px;">
-      <div style="font-size:11px;color:#8a8a8a;text-transform:uppercase;letter-spacing:0.05em;">Events</div>
-      <div style="font-size:24px;font-weight:700;color:#1a1a1a;">${queriesFailed ? '—' : num(totalEvents)}</div>
+    <div style="flex:1;background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
+      <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;">Events</div>
+      <div style="font-size:24px;font-weight:700;color:#1c1917;">${queriesFailed ? '—' : num(totalEvents)}</div>
     </div>
   </div>
 
   ${anomalies.length > 0 ? `
   <!-- Anomaly Alert -->
-  <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:4px;padding:12px;margin-bottom:24px;">
-    <div style="font-size:12px;font-weight:600;color:#ea580c;margin-bottom:4px;">Alert</div>
-    ${anomalies.map((a) => `<div style="font-size:13px;color:#9a3412;">${a}</div>`).join('')}
+  <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:12px;margin-bottom:24px;">
+    <div style="font-size:12px;font-weight:600;color:#b45309;margin-bottom:4px;">Alert</div>
+    ${anomalies.map((a) => `<div style="font-size:13px;color:#92400e;">${a}</div>`).join('')}
   </div>` : ''}
 
   <!-- Top Pages -->
   <div style="margin-bottom:24px;">
-    <h2 style="font-size:14px;font-weight:600;color:#1a1a1a;margin-bottom:8px;">Top Pages</h2>
-    <div style="background:white;border:1px solid #e5e5e3;border-radius:4px;overflow:hidden;">
+    <h2 style="font-size:14px;font-weight:600;color:#1c1917;margin-bottom:8px;">Top Pages</h2>
+    <div style="background:white;border:1px solid #e7e5e4;border-radius:6px;overflow:hidden;">
       <table style="width:100%;border-collapse:collapse;font-size:13px;">
         <thead>
-          <tr style="border-bottom:2px solid #e5e5e3;">
-            <th style="text-align:left;padding:8px 12px;font-size:11px;color:#8a8a8a;text-transform:uppercase;">Path</th>
-            <th style="text-align:right;padding:8px 12px;font-size:11px;color:#8a8a8a;text-transform:uppercase;">Views</th>
+          <tr style="border-bottom:2px solid #e7e5e4;">
+            <th style="text-align:left;padding:8px 12px;font-size:11px;color:#78716c;text-transform:uppercase;">Path</th>
+            <th style="text-align:right;padding:8px 12px;font-size:11px;color:#78716c;text-transform:uppercase;">Views</th>
           </tr>
         </thead>
         <tbody>
           ${top5Pages.map((p) => `
-          <tr style="border-bottom:1px solid #f0f0ee;">
-            <td style="padding:8px 12px;color:#4a4a4a;">${escapeHtml(siteUrl)}${escapeHtml(p.path)}</td>
-            <td style="padding:8px 12px;color:#4a4a4a;text-align:right;font-variant-numeric:tabular-nums;">${num(p.views)}</td>
+          <tr style="border-bottom:1px solid #e7e5e4;">
+            <td style="padding:8px 12px;color:#57534e;">${escapeHtml(siteUrl)}${escapeHtml(p.path)}</td>
+            <td style="padding:8px 12px;color:#57534e;text-align:right;font-variant-numeric:tabular-nums;">${num(p.views)}</td>
           </tr>`).join('')}
-          ${top5Pages.length === 0 ? '<tr><td colspan="2" style="padding:16px;text-align:center;color:#8a8a8a;">No data</td></tr>' : ''}
+          ${top5Pages.length === 0 ? '<tr><td colspan="2" style="padding:16px;text-align:center;color:#78716c;">No data</td></tr>' : ''}
         </tbody>
       </table>
     </div>
@@ -332,12 +357,12 @@ ${queriesFailed ? `
   <!-- Referrers -->
   ${top3Referrers.length > 0 ? `
   <div style="margin-bottom:24px;">
-    <h2 style="font-size:14px;font-weight:600;color:#1a1a1a;margin-bottom:8px;">Top Referrers</h2>
-    <div style="background:white;border:1px solid #e5e5e3;border-radius:4px;padding:12px;">
+    <h2 style="font-size:14px;font-weight:600;color:#1c1917;margin-bottom:8px;">Top Referrers</h2>
+    <div style="background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
       ${top3Referrers.map((r) => `
       <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:13px;">
-        <span style="color:#4a4a4a;">${escapeHtml(r.referrer)}</span>
-        <span style="color:#8a8a8a;font-variant-numeric:tabular-nums;">${num(r.visits)}</span>
+        <span style="color:#57534e;">${escapeHtml(r.referrer)}</span>
+        <span style="color:#78716c;font-variant-numeric:tabular-nums;">${num(r.visits)}</span>
       </div>`).join('')}
     </div>
   </div>` : ''}
@@ -345,12 +370,12 @@ ${queriesFailed ? `
   <!-- Countries -->
   ${top3Countries.length > 0 ? `
   <div style="margin-bottom:24px;">
-    <h2 style="font-size:14px;font-weight:600;color:#1a1a1a;margin-bottom:8px;">Top Countries</h2>
-    <div style="background:white;border:1px solid #e5e5e3;border-radius:4px;padding:12px;">
+    <h2 style="font-size:14px;font-weight:600;color:#1c1917;margin-bottom:8px;">Top Countries</h2>
+    <div style="background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
       ${top3Countries.map((c) => `
       <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:13px;">
-        <span style="color:#4a4a4a;">${escapeHtml(c.country)}</span>
-        <span style="color:#8a8a8a;font-variant-numeric:tabular-nums;">${num(c.views)}</span>
+        <span style="color:#57534e;">${escapeHtml(c.country)}</span>
+        <span style="color:#78716c;font-variant-numeric:tabular-nums;">${num(c.views)}</span>
       </div>`).join('')}
     </div>
   </div>` : ''}
@@ -358,27 +383,27 @@ ${queriesFailed ? `
   <!-- Bot Traffic -->
   ${totalBotHits > 0 ? `
   <div style="margin-bottom:24px;">
-    <h2 style="font-size:14px;font-weight:600;color:#1a1a1a;margin-bottom:8px;">Bot Traffic</h2>
-    <div style="background:white;border:1px solid #e5e5e3;border-radius:4px;padding:12px;">
-      <div style="font-size:13px;color:#4a4a4a;margin-bottom:8px;">
+    <h2 style="font-size:14px;font-weight:600;color:#1c1917;margin-bottom:8px;">Bot Traffic</h2>
+    <div style="background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
+      <div style="font-size:13px;color:#57534e;margin-bottom:8px;">
         <strong>${num(totalBotHits)}</strong> bot requests blocked
         ${totalViews > 0 ? ` (${((totalBotHits / (totalViews + totalBotHits)) * 100).toFixed(1)}% of all traffic)` : ''}
       </div>
       ${top5Bots.length > 0 ? `
-      <div style="font-size:11px;color:#8a8a8a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px;">Top bots</div>
+      <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px;">Top bots</div>
       ${top5Bots.map((b) => `
       <div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;">
-        <span style="color:#6a6a6a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:400px;">${escapeHtml(String(b.user_agent).slice(0, 60))}</span>
-        <span style="color:#8a8a8a;font-variant-numeric:tabular-nums;flex-shrink:0;margin-left:8px;">${num(b.hits)}</span>
+        <span style="color:#57534e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:400px;">${escapeHtml(String(b.user_agent).slice(0, 60))}</span>
+        <span style="color:#78716c;font-variant-numeric:tabular-nums;flex-shrink:0;margin-left:8px;">${num(b.hits)}</span>
       </div>`).join('')}` : ''}
     </div>
   </div>` : ''}
 
   <!-- Footer -->
-  <div style="text-align:center;padding:16px 0;border-top:1px solid #e5e5e3;">
-    <p style="font-size:12px;color:#8a8a8a;">
-      Sent by <a href="https://flarelytics.dev" style="color:#dc6b14;text-decoration:none;">Flarelytics</a>
-      ${siteUrl ? ` — <a href="${escapeHtml(siteUrl)}" style="color:#dc6b14;text-decoration:none;">View site</a>` : ''}
+  <div style="text-align:center;padding:16px 0;border-top:1px solid #e7e5e4;">
+    <p style="font-size:12px;color:#78716c;">
+      Sent by <a href="https://flarelytics.dev" style="color:#b45309;text-decoration:none;">Flarelytics</a>
+      ${siteUrl ? ` — <a href="${escapeHtml(siteUrl)}" style="color:#b45309;text-decoration:none;">View site</a>` : ''}
     </p>
   </div>
 </div>
@@ -525,6 +550,40 @@ function isAuthenticated(request: Request, env: Env): boolean {
   return timingSafeEqual(key, env.ADMIN_API_KEY);
 }
 
+// Parse a request body that must be a JSON object. Returns null for malformed
+// JSON or any other shape, so the caller answers 400 instead of letting the
+// parse error (or a property read on null) surface as a 500.
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await request.json();
+    return body !== null && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function invalidBodyResponse(): Response {
+  return Response.json(
+    {
+      error: 'Request body must be a JSON object',
+      hint: 'Send Content-Type: application/json with a body such as {"email": "person@example.com"}',
+    },
+    { status: 400 },
+  );
+}
+
+function invalidEmailResponse(): Response {
+  return Response.json(
+    {
+      error: 'Invalid email',
+      hint: 'The email field must be a full address such as person@example.com',
+    },
+    { status: 400 },
+  );
+}
+
 export default {
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     const now = new Date(event.scheduledTime);
@@ -612,31 +671,32 @@ export default {
 
     // Add recipient
     if (pathname === '/recipients' && request.method === 'POST') {
-      const body = await request.json() as { email?: string };
-      if (!isValidEmail(body.email)) {
-        return Response.json({ error: 'Invalid email' }, { status: 400 });
-      }
-      await env.REPORT_RECIPIENTS.put(body.email, new Date().toISOString());
-      return Response.json({ ok: true, email: body.email });
+      const body = await readJsonObject(request);
+      if (!body) return invalidBodyResponse();
+      const email = body.email;
+      if (!isValidEmail(email)) return invalidEmailResponse();
+      await env.REPORT_RECIPIENTS.put(email, new Date().toISOString());
+      return Response.json({ ok: true, email });
     }
 
-    // Remove recipient
+    // Remove recipient. Only a valid email address may be deleted: the same
+    // KV namespace holds the `sent:weekly:*` markers, and an unchecked key
+    // here would let a caller delete those.
     if (pathname === '/recipients' && request.method === 'DELETE') {
-      const body = await request.json() as { email?: string };
-      if (!body.email) {
-        return Response.json({ error: 'Missing email' }, { status: 400 });
-      }
-      await env.REPORT_RECIPIENTS.delete(body.email);
-      return Response.json({ ok: true, removed: body.email });
+      const body = await readJsonObject(request);
+      if (!body) return invalidBodyResponse();
+      const email = body.email;
+      if (!isValidEmail(email)) return invalidEmailResponse();
+      await env.REPORT_RECIPIENTS.delete(email);
+      return Response.json({ ok: true, removed: email });
     }
 
     // Send test report
     if (pathname === '/test' && request.method === 'POST') {
-      const body = await request.json() as { email?: string };
+      const body = await readJsonObject(request);
+      if (!body) return invalidBodyResponse();
       const email = body.email;
-      if (!isValidEmail(email)) {
-        return Response.json({ error: 'Provide email to send test to' }, { status: 400 });
-      }
+      if (!isValidEmail(email)) return invalidEmailResponse();
 
       const { subject, html, text } = await generateReport(env);
       const ok = await sendEmail(env, email, subject, html, text);
