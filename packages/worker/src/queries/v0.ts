@@ -4,6 +4,11 @@
  * that scopes any template to a dimension.
  */
 import type { Env } from '../env';
+import { RESERVED_EVENTS } from '../track';
+
+// "Custom events" are every event name except the ones the tracker and worker
+// emit themselves (pageview, timing, scroll_depth, outbound, bot_hit).
+const CUSTOM_EVENT = `blob4 NOT IN (${[...RESERVED_EVENTS].map((e) => `'${e}'`).join(', ')})`;
 
 // Query filter support — maps ?filter[key]=value params to SQL WHERE clauses.
 // Values are validated against strict patterns before use; single quotes are
@@ -111,7 +116,7 @@ export const QUERY_TEMPLATES: Record<string, {
     sql: (ds, p, site) => `
       SELECT blob4 AS event, blob5 AS properties, SUM(_sample_interval * double1) AS count
       FROM ${ds}
-      WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 != 'pageview' AND blob4 != 'outbound' AND blob10 = '${site}'
+      WHERE timestamp > NOW() - INTERVAL ${p} AND ${CUSTOM_EVENT} AND blob10 = '${site}'
       GROUP BY event, properties ORDER BY count DESC LIMIT 50
     `,
   },
@@ -142,7 +147,7 @@ export const QUERY_TEMPLATES: Record<string, {
       LEFT JOIN (
         SELECT blob1 AS path, SUM(_sample_interval * double1) AS events
         FROM ${ds}
-        WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 != 'pageview' AND blob4 != 'outbound' AND blob10 = '${site}'
+        WHERE timestamp > NOW() - INTERVAL ${p} AND ${CUSTOM_EVENT} AND blob10 = '${site}'
         GROUP BY path
       ) AS events ON pages.path = events.path
       ORDER BY pages.views DESC LIMIT 30
@@ -173,7 +178,7 @@ export const QUERY_TEMPLATES: Record<string, {
     sql: (ds, p, site) => `
       SELECT toDate(timestamp) AS date,
         sumIf(_sample_interval * double1, blob4 = 'pageview') AS pageviews,
-        sumIf(_sample_interval * double1, blob4 != 'pageview' AND blob4 != 'outbound') AS conversions
+        sumIf(_sample_interval * double1, ${CUSTOM_EVENT}) AS conversions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob10 = '${site}'
       GROUP BY date ORDER BY date ASC
