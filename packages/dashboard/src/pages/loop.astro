@@ -13,8 +13,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   <!-- Gate: shown when the page cannot load a session or any site. The text is set per cause. -->
   <div id="gate" class="gate gate--wide" hidden>
     <span class="gate-mark"><Logo size={40} /></span>
-    <h1>Distribution Loop</h1>
-    <p id="gate-text"></p>
+    <h1 class="gate-title">Distribution Loop</h1>
+    <p id="gate-text" class="gate-text"></p>
     <a id="gate-link" href="/" class="btn btn--dark">Open dashboard</a>
   </div>
 

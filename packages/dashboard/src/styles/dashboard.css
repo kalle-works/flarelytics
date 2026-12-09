@@ -120,13 +120,12 @@ body {
 .gate { max-width: 400px; margin: 5rem auto; text-align: center; }
 .gate--wide { max-width: 520px; }
 .gate-mark { display: block; margin: 0 auto 1rem; }
-.gate h1 { font-family: var(--mono); font-size: 1.25rem; font-weight: 600; margin-bottom: 0.5rem; }
-.gate p { font-size: 0.875rem; color: var(--ink-muted); margin-bottom: 1.5rem; }
-.gate .gate-note { margin: 1rem 0 0; font-size: 0.8125rem; }
-.gate p.text-error { color: var(--red); }
+.gate-title { font-family: var(--mono); font-size: 1.25rem; font-weight: 600; margin-bottom: 0.5rem; }
+.gate-text { font-size: 0.875rem; color: var(--ink-muted); margin-bottom: 1.5rem; }
+.gate-note { margin-top: 1rem; font-size: 0.8125rem; color: var(--ink-muted); }
+.gate-note.text-error { color: var(--red); }
 .gate--left { text-align: left; }
 .setup-lead { font-size: 0.9375rem; color: var(--ink-secondary); margin: 1.5rem 0; }
-.gate .setup-lead { font-size: 0.9375rem; color: var(--ink-secondary); }
 .setup-steps { font-size: 0.875rem; color: var(--ink-secondary); line-height: 1.8; padding-left: 1.25rem; }
 .setup-url { margin-top: 1rem; padding: 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .setup-url-value { color: var(--ink); word-break: break-all; }

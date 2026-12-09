@@ -15,8 +15,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   <!-- Auth gate -->
   <div id="auth-gate" class="gate">
     <span class="gate-mark"><Logo size={40} /></span>
-    <h1>flarelytics</h1>
-    <p>Sign in to view your analytics.</p>
+    <h1 class="gate-title">flarelytics</h1>
+    <p class="gate-text">Sign in to view your analytics.</p>
     <button id="login-btn" type="button" class="btn btn--dark btn--block">Sign in</button>
     <p id="auth-error" class="gate-note text-error" hidden></p>
     <p id="auth-empty" class="gate-note" hidden>Your organization has no sites yet. Add one once signed in, or ask an admin.</p>
