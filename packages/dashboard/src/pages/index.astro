@@ -509,10 +509,12 @@ var loadGuard = createLoadGuard();
 var funnelGuard = createLoadGuard();
 var drilldownGuard = createLoadGuard();
 
-// Days covered by each period button, and the longer window the
-// period-over-period badge needs (current period plus the one before it).
+// Days covered by each period button, and the query period the
+// period-over-period badge needs: the two whole-day windows (2N days) plus the
+// partial day the query starts in. Analytics Engine keeps about 90 days, so
+// the 90d view has nothing to compare against and shows no badge.
 var PERIOD_DAYS = { '7d': 7, '30d': 30, '90d': 90 };
-var COMPARE_PERIOD = { '7d': '14d', '30d': '60d', '90d': '180d' };
+var COMPARE_PERIOD = { '7d': '30d', '30d': '90d' };
 
 // Events the worker writes for its own bookkeeping; they are not "custom
 // events" from the site owner's point of view.
@@ -945,6 +947,7 @@ function query(q, tally) {
 // The previous-period comparison covers the current and the preceding period
 // in one query and applies the same filters as the visible numbers.
 function queryCompare(q, tally) {
+  if (!COMPARE_PERIOD[period]) return Promise.resolve(null);
   return guardedFetch(buildQueryUrl(WORKER, q, { period: COMPARE_PERIOD[period], site: site, filters: activeFilters }), tally);
 }
 
@@ -1292,7 +1295,7 @@ function renderChange(selector, pct, days) {
   var el = document.querySelector(selector);
   var text = fmtPercentChange(pct);
   if (text == null) { el.textContent = ''; el.className = 'kpi-wow'; return; }
-  el.textContent = text + ' vs previous ' + days + ' days';
+  el.textContent = text + ' vs previous ' + days + ' full days';
   el.className = 'kpi-wow ' + (pct >= 0 ? 'is-up' : 'is-down');
 }
 

@@ -74,27 +74,58 @@ describe('buildShareMap', () => {
 });
 
 describe('dayWindows', () => {
-  it('splits the last 2N calendar days into the current and the previous N', () => {
+  it('uses whole days only: yesterday back N days, and the N days before that', () => {
     expect(dayWindows(new Date('2026-01-14T15:30:00Z'), 7)).toEqual({
-      current: { start: '2026-01-08', end: '2026-01-14' },
-      previous: { start: '2026-01-01', end: '2026-01-07' },
+      current: { start: '2026-01-07', end: '2026-01-13' },
+      previous: { start: '2025-12-31', end: '2026-01-06' },
     });
+  });
+
+  it('stays on UTC calendar days right around midnight', () => {
+    const lastSecond = dayWindows(new Date('2026-01-14T23:59:59Z'), 7);
+    const firstSecond = dayWindows(new Date('2026-01-15T00:00:00Z'), 7);
+    expect(lastSecond.current.end).toBe('2026-01-13');
+    expect(firstSecond.current.end).toBe('2026-01-14');
+    expect(firstSecond.previous.start).toBe('2026-01-01');
   });
 });
 
 describe('computePeriodChange', () => {
   const now = new Date('2026-01-14T12:00:00Z');
 
+  // 7-day windows for this `now`: current 01-07..01-13, previous 12-31..01-06.
+  const series = (fill: (date: string) => number | null) =>
+    Array.from({ length: 15 }, (_, i) => {
+      const date = new Date(Date.UTC(2025, 11, 31 + i)).toISOString().slice(0, 10);
+      return { date, views: fill(date) };
+    }).filter((r) => r.views !== null);
+
   it('returns null when the previous window has no traffic to compare against', () => {
     expect(computePeriodChange([], 'views', 7, now)).toBeNull();
-    expect(computePeriodChange([{ date: '2026-01-10', views: 5 }], 'views', 7, now)).toBeNull();
+    expect(computePeriodChange(series((d) => (d >= '2026-01-07' ? 5 : 0)), 'views', 7, now)).toBeNull();
+  });
+
+  it('reads a flat series as 0% even though today is only partly over', () => {
+    const r = series((d) => (d === '2026-01-14' ? 20 : 100));
+    expect(computePeriodChange(r, 'views', 7, now)).toBe(0);
+  });
+
+  it('counts rows on all four window boundaries', () => {
+    const r = [
+      { date: '2025-12-31', views: 10 }, // previous.start
+      { date: '2026-01-06', views: 20 }, // previous.end
+      { date: '2026-01-07', views: 30 }, // current.start
+      { date: '2026-01-13', views: 70 }, // current.end
+    ];
+    // current 100 vs previous 30; dropping any one boundary row changes the result.
+    expect(computePeriodChange(r, 'views', 7, now)).toBeCloseTo(233.33, 1);
   });
 
   it('compares calendar windows by date even when quiet days are missing from the series', () => {
-    // Analytics Engine omits days without traffic: the previous week has two
-    // rows and the current week one. Splitting by array position would pair
-    // 01-02 (10) with 01-09 (30) and report +200%.
+    // Analytics Engine omits days without traffic. Splitting by array
+    // position would pair 01-02 (10) with 01-09 (30) and report +200%.
     const r = [
+      { date: '2025-12-31', views: 0 },
       { date: '2026-01-02', views: 10 },
       { date: '2026-01-05', views: 10 },
       { date: '2026-01-09', views: 30 },
@@ -102,13 +133,18 @@ describe('computePeriodChange', () => {
     expect(computePeriodChange(r, 'views', 7, now)).toBe(50);
   });
 
-  it('ignores rows older than the previous window', () => {
-    const r = [
-      { date: '2025-12-20', views: 1000 },
-      { date: '2026-01-03', views: 10 },
-      { date: '2026-01-10', views: 5 },
-    ];
-    expect(computePeriodChange(r, 'views', 7, now)).toBe(-50);
+  it('returns null when the data does not reach back to the start of the previous window', () => {
+    // 90-day periods ask for 180 days, but only about 92 days exist.
+    const r = Array.from({ length: 92 }, (_, i) => ({
+      date: new Date(Date.UTC(2025, 9, 14 + i)).toISOString().slice(0, 10),
+      views: 10,
+    }));
+    expect(computePeriodChange(r, 'views', 90, new Date('2026-01-14T12:00:00Z'))).toBeNull();
+  });
+
+  it('returns null for a young site instead of a fake increase', () => {
+    const r = series((d) => (d >= '2026-01-04' ? 50 : null));
+    expect(computePeriodChange(r, 'views', 7, now)).toBeNull();
   });
 });
 

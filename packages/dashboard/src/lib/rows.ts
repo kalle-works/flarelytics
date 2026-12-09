@@ -61,12 +61,12 @@ export function buildShareMap(eventRows: Row[]): Record<string, number> {
   return map;
 }
 
-// Period-over-period change for a daily series: the last `days` calendar days
-// (today included) against the `days` before them. Analytics Engine's daily
-// queries GROUP BY date and omit any day with no traffic, so the windows are
-// taken from each row's own `date`, never from array position (position
-// drifts onto the wrong days as soon as one day in the range is empty).
-// Mirrors currentWeekWindow/previousWeekWindow in packages/email-reports.
+// Period-over-period change for a daily series: the last `days` whole calendar
+// days against the `days` before them. Today is excluded because it is only
+// partly over and would read as a drop. Analytics Engine's daily queries
+// GROUP BY date and omit any day with no traffic, so the windows are taken
+// from each row's own `date`, never from array position (position drifts onto
+// the wrong days as soon as one day in the range is empty).
 export function dayWindows(now: Date, days: number): {
   current: { start: string; end: string };
   previous: { start: string; end: string };
@@ -74,8 +74,8 @@ export function dayWindows(now: Date, days: number): {
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const iso = (offsetDays: number) => new Date(today + offsetDays * 86400000).toISOString().slice(0, 10);
   return {
-    current: { start: iso(-(days - 1)), end: iso(0) },
-    previous: { start: iso(-(2 * days - 1)), end: iso(-days) },
+    current: { start: iso(-days), end: iso(-1) },
+    previous: { start: iso(-2 * days), end: iso(-days - 1) },
   };
 }
 
@@ -89,10 +89,17 @@ export function sumInWindow(allRows: Row[], field: string, start: string, end: s
   );
 }
 
-// Returns the percentage change, or null when the previous window has no
-// traffic to compare against.
+// Returns the percentage change, or null when there is nothing trustworthy to
+// compare: no traffic in the previous window, or a series that starts after
+// the previous window does (a site younger than two periods, or a query that
+// reached back less far than asked, would otherwise show a fake increase).
 export function computePeriodChange(allRows: Row[], valueField: string, days: number, now: Date): number | null {
   const { current, previous } = dayWindows(now, days);
+  const earliest = allRows.reduce((min, r) => {
+    const d = String(r.date ?? '');
+    return d && (!min || d < min) ? d : min;
+  }, '');
+  if (!earliest || earliest > previous.start) return null;
   const prevSum = sumInWindow(allRows, valueField, previous.start, previous.end);
   if (prevSum === 0) return null;
   const currSum = sumInWindow(allRows, valueField, current.start, current.end);
