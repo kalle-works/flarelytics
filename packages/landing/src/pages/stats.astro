@@ -1,31 +1,14 @@
 ---
+import Base from '../layouts/Base.astro';
 ---
 
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Live Stats — Flarelytics</title>
-  <meta name="description" content="Real-time analytics for flarelytics.dev, powered by Flarelytics." />
-  <link rel="canonical" href="https://flarelytics.dev/stats" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231c1917'/%3E%3Crect x='7' y='12' width='4' height='12' rx='1' fill='%23fbbf24'/%3E%3Crect x='14' y='8' width='4' height='16' rx='1' fill='%23fbbf24'/%3E%3Crect x='21' y='16' width='4' height='8' rx='1' fill='%23fbbf24'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
-  <link href="https://api.fontshare.com/v2/css?f[]=satoshi@700,900&display=swap" rel="stylesheet" />
-  <style is:inline>
-    *{margin:0;padding:0;box-sizing:border-box}
-    body{font-family:var(--font);font-size:16px;background:var(--bg);color:var(--ink);line-height:1.6;-webkit-font-smoothing:antialiased}
-    a{color:var(--accent-text);text-decoration:none} a:hover{color:var(--accent)}
-    .container{max-width:880px;margin:0 auto;padding:0 1.5rem}
-    nav{padding:1rem 0;border-bottom:1px solid var(--border)}
-    nav .inner{display:flex;align-items:center;justify-content:space-between}
-    .logo{display:flex;align-items:center;gap:.5rem;font-family:var(--mono);font-weight:500;font-size:15px;color:var(--ink);text-decoration:none;padding:8px 0}
-    .logo-icon{width:28px;height:28px;display:flex;align-items:center;justify-content:center}
-    .nav-links{display:flex;gap:1.5rem;align-items:center}
-    .nav-links a{font-family:var(--mono);font-size:12px;color:var(--ink2);padding:12px 0}
-    .nav-links a:hover,.nav-links a.active{color:var(--ink)}
-    .nav-links .btn-primary,.nav-links .btn-primary:hover{color:white}
-    .btn{display:inline-flex;align-items:center;min-height:40px;padding:0 1.25rem;border-radius:6px;font-family:var(--mono);font-size:12px;font-weight:600;transition:all 120ms;text-decoration:none}
-    .btn-primary{background:var(--ink);color:white} .btn-primary:hover{background:#292524;color:white}
+<Base
+  title="Live Stats — Flarelytics"
+  description="Real-time analytics for flarelytics.dev, powered by Flarelytics."
+  path="/stats"
+  section="stats"
+>
+  <style is:inline slot="head">
     .page-header{padding:3rem 0 2rem}
     .page-header h1{font-family:var(--display);font-size:40px;font-weight:900;line-height:1.1;letter-spacing:-.035em}
     .page-header .subtitle{margin-top:.5rem;font-size:16px;color:var(--ink2)}
@@ -52,44 +35,17 @@
     .device-pct{font-family:var(--mono);font-size:12px;color:var(--ink);font-weight:600;width:36px;text-align:right;font-variant-numeric:tabular-nums}
     .footer-cta{border:1px solid var(--border);border-radius:6px;padding:2rem;text-align:center;margin-bottom:3rem;background:var(--card)}
     .footer-cta p{font-size:15px;color:var(--ink2);margin-bottom:1.25rem}
-    footer{padding:2rem 0;border-top:1px solid var(--border);text-align:center}
-    footer p{font-family:var(--mono);font-size:12px;color:var(--ink3)}
-    footer a{color:var(--accent);padding:8px 0;display:inline-block} footer a:hover{color:var(--accent2)}
     .skeleton{background:linear-gradient(90deg,var(--border) 25%,#f5f5f4 50%,var(--border) 75%);background-size:200% 100%;animation:shimmer 1.4s infinite;border-radius:4px}
     @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
     .error-banner{background:#fff5f5;border:1px solid #fecaca;border-radius:6px;padding:1rem 1.25rem;font-family:var(--mono);font-size:12px;color:var(--red);margin-bottom:2rem;display:none}
     @media(max-width:640px){
       .page-header h1{font-size:28px} .kpi-grid{grid-template-columns:repeat(2,1fr)}
-      .cols-3{grid-template-columns:1fr} .nav-links a:not(.btn-primary){display:none}
+      .cols-3{grid-template-columns:1fr}
     }
     @media(min-width:641px) and (max-width:768px){.kpi-grid{grid-template-columns:repeat(2,1fr)}}
   </style>
-</head>
-<body style="--font:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--display:'Satoshi',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--mono:'SF Mono','Fira Code','Menlo',monospace;--ink:#1c1917;--ink2:#57534e;--ink3:#78716c;--bg:#fafaf9;--card:#ffffff;--border:#e7e5e4;--accent:#dc6b14;--accent2:#b45309;--accent-text:#b45309;--accent-light:#fffbeb;--green:#16a34a;--red:#dc2626;">
 
-  <nav>
-    <div class="container inner">
-      <a href="/" class="logo">
-        <div class="logo-icon">
-          <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
-            <rect width="32" height="32" rx="6" fill="#1c1917"/>
-            <rect x="7" y="12" width="4" height="12" rx="1" fill="#fbbf24"/>
-            <rect x="14" y="8" width="4" height="16" rx="1" fill="#fbbf24"/>
-            <rect x="21" y="16" width="4" height="8" rx="1" fill="#fbbf24"/>
-          </svg>
-        </div>
-        flarelytics
-      </a>
-      <div class="nav-links">
-        <a href="https://github.com/kalle-works/flarelytics">GitHub</a>
-        <a href="/docs/">Docs</a>
-        <a href="/stats" class="active">Stats</a>
-        <a href="https://github.com/kalle-works/flarelytics" class="btn btn-primary">Get Started</a>
-      </div>
-    </div>
-  </nav>
-
-  <main class="container">
+  <div class="container">
     <div class="page-header">
       <h1>Live Stats</h1>
       <p class="subtitle">flarelytics.dev analytics, powered by Flarelytics</p>
@@ -112,9 +68,9 @@
         <div class="kpi-sub">unique, 30 days</div>
       </div>
       <div class="kpi-card">
-        <div class="mono-label">Bot hits blocked</div>
+        <div class="mono-label">Bot hits</div>
         <div class="kpi-value skeleton" id="kpi-bots" style="height:34px;width:72px;">&nbsp;</div>
-        <div class="kpi-sub">30-day total</div>
+        <div class="kpi-sub">kept out of visitor counts</div>
       </div>
       <div class="kpi-card">
         <div class="mono-label">Pages tracked</div>
@@ -168,24 +124,13 @@
       <p>This page is powered by Flarelytics. Deploy your own in 5 minutes.</p>
       <a href="/docs/getting-started" class="btn btn-primary" style="font-size:13px;">Get Started</a>
     </div>
-  </main>
+  </div>
 
-  <footer>
-    <div class="container">
-      <p>
-        <a href="https://github.com/kalle-works/flarelytics">GitHub</a> &middot;
-        <a href="https://github.com/kalle-works/flarelytics/discussions">Discussions</a> &middot;
-        <a href="https://github.com/kalle-works/flarelytics/issues/new?template=bug_report.md">Report a bug</a>
-      </p>
-    </div>
-  </footer>
-
-  <script defer src="https://analytics.flarelytics.dev/tracker.js"></script>
   <script>
+    import { deviceRowHtml, fmt, tableRowsHtml } from '../lib/stats-rows';
     const API = 'https://analytics.flarelytics.dev/public-stats?site=flarelytics.dev';
     const ACCENT = '#dc6b14';
 
-    const fmt = n => (n == null ? '—' : n.toLocaleString('en'));
 
     function clearSkel(el) { el.classList.remove('skeleton'); el.style.height = ''; el.style.width = ''; }
 
@@ -221,7 +166,7 @@
     function renderTable(id, rows, k1, k2) {
       const tb = document.getElementById(id);
       if (!rows || !rows.length) { tb.innerHTML = '<tr><td colspan="2" style="font-family:monospace;font-size:12px;color:#78716c">No data</td></tr>'; return; }
-      tb.innerHTML = rows.slice(0, 8).map(r => `<tr><td title="${r[k1]||''}">${r[k1]||'—'}</td><td>${fmt(r[k2])}</td></tr>`).join('');
+      tb.innerHTML = tableRowsHtml(rows, k1, k2);
     }
 
     function renderDevices(devs) {
@@ -240,7 +185,7 @@
       const sorted = order.map(n => merged.find(d => d.device === n)).filter(Boolean);
       el.innerHTML = sorted.map(d => {
         const pct = Math.round((d.views / total) * 100);
-        return `<div class="device-row"><span class="device-label">${d.device}</span><div class="device-track"><div class="device-bar" style="width:${pct}%"></div></div><span class="device-pct">${pct}%</span></div>`;
+        return deviceRowHtml(d.device, pct);
       }).join('');
     }
 
@@ -272,5 +217,4 @@
     document.addEventListener('DOMContentLoaded', loadStats);
     let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { const k = document.getElementById('kpi-pageviews'); if (k && !k.classList.contains('skeleton') && k.textContent !== '—') renderChart(window.__flarelyticsDaily || []); }, 200); });
   </script>
-</body>
-</html>
+</Base>
