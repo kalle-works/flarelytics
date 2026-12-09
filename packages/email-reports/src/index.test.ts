@@ -204,20 +204,26 @@ describe('generateReport', () => {
     expect(kpiDelta(html, 'Visitors')).toEqual({ color: '#dc2626', text: '-50.0%' });
   });
 
-  it('shows no delta in any KPI tile while a query has failed', async () => {
-    // The pageviews query failed, so its tile reads "—". The visitors data is
-    // fine, but the report is not trustworthy as a whole, so neither tile may
-    // print a percentage: a "0%" beside a dash would read as a real result.
+  it('hides the value and delta only in the tile whose query failed', async () => {
+    // Requirement: a failed query must not show up as a zero or a "0%", but a
+    // failure elsewhere must not hide numbers that were read correctly.
+    // Pageviews and an unrelated query (bot-hits) fail; Visitors succeeded.
     const now = new Date('2026-09-05T08:00:00Z');
     stubQueries({
       'daily-views:30d': 'fail',
-      'daily-unique-visitors:30d': [{ date: daysAgoISO(now, 0), unique_visitors: 50 }],
+      'bot-hits:7d': 'fail',
+      'daily-unique-visitors:30d': [
+        ...datesRange(now, 0, 6).map((date) => ({ date, unique_visitors: 15 })),
+        ...datesRange(now, 7, 13).map((date) => ({ date, unique_visitors: 10 })),
+      ],
     });
 
-    const { html } = await generateReport(env(), now);
+    const { html, text } = await generateReport(env(), now);
 
     expect(kpiDelta(html, 'Pageviews')).toBeNull();
-    expect(kpiDelta(html, 'Visitors')).toBeNull();
+    expect(kpiDelta(html, 'Visitors')?.text).toBe('+50.0%');
+    expect(text).toContain('Pageviews: —');
+    expect(text).toContain('Visitors:  105 (+50.0% vs last week)');
   });
 });
 

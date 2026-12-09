@@ -209,9 +209,13 @@ export async function generateReport(
     queryAnalytics(env, 'bot-hits-total', '7d'),
   ]);
 
-  // Any failure poisons the numbers below, because a missing row set is
-  // indistinguishable from a quiet week once it has been summed.
+  // A failed query yields no rows, which would sum to a fabricated zero. The
+  // banner flags any failure; each KPI tile hides only the numbers that came
+  // from its own failed query.
   const queriesFailed = outcomes.some((o) => o.failed);
+  const eventsFailed = outcomes[3].failed;
+  const viewsFailed = outcomes[4].failed;
+  const visitorsFailed = outcomes[5].failed;
   const [
     topPages,
     referrers,
@@ -239,10 +243,10 @@ export async function generateReport(
   const viewsChangeNum = relativeChange(totalViews, prevViews);
   const visitorsChangeNum = relativeChange(totalVisitors, prevVisitors);
 
-  // Each delta is colored by its own metric. A failed query shows "—" in its
-  // tile and no delta, so a fabricated "0%" never sits next to it.
-  const deltaLine = (change: number, text: string) =>
-    queriesFailed
+  // Each delta is colored by its own metric. A tile whose query failed shows
+  // "—" and no delta, so a fabricated "0%" never sits next to it.
+  const deltaLine = (failed: boolean, change: number, text: string) =>
+    failed
       ? ''
       : `<div style="font-size:12px;color:${change >= 0 ? '#16a34a' : '#dc2626'};">${text}</div>`;
 
@@ -284,11 +288,17 @@ export async function generateReport(
         <td width="32" height="32" align="center" valign="middle" style="width:32px;height:32px;background:#1c1917;border-radius:6px;font-size:0;line-height:0;">
           <table role="presentation" width="21" cellpadding="0" cellspacing="0" border="0" align="center">
             <tr>
-              <td valign="bottom" width="5" height="12" style="width:5px;height:12px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td>
+              <td valign="bottom" width="5" height="16" style="width:5px;height:16px;font-size:0;line-height:0;">
+                <table role="presentation" width="5" height="12" cellpadding="0" cellspacing="0" border="0"><tr><td width="5" height="12" style="width:5px;height:12px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td></tr></table>
+              </td>
               <td width="3" style="width:3px;font-size:0;line-height:0;">&nbsp;</td>
-              <td valign="bottom" width="5" height="16" style="width:5px;height:16px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td>
+              <td valign="bottom" width="5" height="16" style="width:5px;height:16px;font-size:0;line-height:0;">
+                <table role="presentation" width="5" height="16" cellpadding="0" cellspacing="0" border="0"><tr><td width="5" height="16" style="width:5px;height:16px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td></tr></table>
+              </td>
               <td width="3" style="width:3px;font-size:0;line-height:0;">&nbsp;</td>
-              <td valign="bottom" width="5" height="8" style="width:5px;height:8px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td>
+              <td valign="bottom" width="5" height="16" style="width:5px;height:16px;font-size:0;line-height:0;">
+                <table role="presentation" width="5" height="8" cellpadding="0" cellspacing="0" border="0"><tr><td width="5" height="8" style="width:5px;height:8px;background:#fbbf24;font-size:0;line-height:0;">&nbsp;</td></tr></table>
+              </td>
             </tr>
           </table>
         </td>
@@ -310,17 +320,17 @@ ${queriesFailed ? `
   <div style="display:flex;gap:12px;margin-bottom:24px;">
     <div style="flex:1;background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
       <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;">Pageviews</div>
-      <div style="font-size:24px;font-weight:700;color:#1c1917;">${queriesFailed ? '—' : num(totalViews)}</div>
-      ${deltaLine(viewsChangeNum, viewsDelta)}
+      <div style="font-size:24px;font-weight:700;color:#1c1917;">${viewsFailed ? '—' : num(totalViews)}</div>
+      ${deltaLine(viewsFailed, viewsChangeNum, viewsDelta)}
     </div>
     <div style="flex:1;background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
       <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;">Visitors</div>
-      <div style="font-size:24px;font-weight:700;color:#1c1917;">${queriesFailed ? '—' : num(totalVisitors)}</div>
-      ${deltaLine(visitorsChangeNum, visitorsDelta)}
+      <div style="font-size:24px;font-weight:700;color:#1c1917;">${visitorsFailed ? '—' : num(totalVisitors)}</div>
+      ${deltaLine(visitorsFailed, visitorsChangeNum, visitorsDelta)}
     </div>
     <div style="flex:1;background:white;border:1px solid #e7e5e4;border-radius:6px;padding:12px;">
       <div style="font-size:11px;color:#78716c;text-transform:uppercase;letter-spacing:0.05em;">Events</div>
-      <div style="font-size:24px;font-weight:700;color:#1c1917;">${queriesFailed ? '—' : num(totalEvents)}</div>
+      <div style="font-size:24px;font-weight:700;color:#1c1917;">${eventsFailed ? '—' : num(totalEvents)}</div>
     </div>
   </div>
 
@@ -419,19 +429,18 @@ ${queriesFailed ? `
   ];
   if (queriesFailed) {
     textLines.push(
-      'These numbers could not be read.',
-      'At least one query to the analytics worker failed, so the figures below are missing rather than zero.',
-      'Do not read this as a quiet week. Check the reports worker logs.',
-      '',
-    );
-  } else {
-    textLines.push(
-      `Pageviews: ${num(totalViews)} (${viewsDelta} vs last week)`,
-      `Visitors:  ${num(totalVisitors)} (${visitorsDelta} vs last week)`,
-      `Events:    ${num(totalEvents)}`,
+      'Some numbers could not be read.',
+      'At least one query to the analytics worker failed, so the affected figures are missing rather than zero.',
+      'Do not read a missing figure as a quiet week. Check the reports worker logs.',
       '',
     );
   }
+  textLines.push(
+    `Pageviews: ${viewsFailed ? '—' : `${num(totalViews)} (${viewsDelta} vs last week)`}`,
+    `Visitors:  ${visitorsFailed ? '—' : `${num(totalVisitors)} (${visitorsDelta} vs last week)`}`,
+    `Events:    ${eventsFailed ? '—' : num(totalEvents)}`,
+    '',
+  );
   if (anomalies.length > 0) {
     textLines.push('Alert', ...anomalies.map((a) => `- ${a}`), '');
   }
