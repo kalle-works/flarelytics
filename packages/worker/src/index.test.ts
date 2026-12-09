@@ -1062,6 +1062,20 @@ describe('GET /public-stats', () => {
     expect(res.status).toBe(403);
   });
 
+  it('serves ?site=www.<host> as the bare host /track writes to blob10', async () => {
+    const fetchMock = makeCfMock();
+    const res = await worker.fetch(
+      new Request('https://worker.test/public-stats?site=www.example.com'),
+      makeEnv({ PUBLIC_STATS_SITES: 'example.com' }),
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    const sqls = fetchMock.mock.calls.map((c) => String(c[1]?.body));
+    expect(sqls.every((sql) => sql.includes("blob10 = 'example.com'"))).toBe(true);
+    expect(((await res.json()) as { site: string }).site).toBe('example.com');
+    fetchMock.mockRestore();
+  });
+
   it('returns 403 when PUBLIC_STATS_SITES is empty', async () => {
     const res = await worker.fetch(
       new Request('https://worker.test/public-stats?site=example.com'),
