@@ -1,22 +1,25 @@
 /**
  * /admin/sites: org-scoped site management (session auth) plus the legacy
  * X-API-Key path that manages the global `allowed_origins` CORS list.
+ * PATCH sets per-site settings (article_prefix) on every auth path.
  */
 import type { Env } from './env';
-import { readSession } from './auth/session';
-import { isSameOrigin, canManage, activeOrgId } from './auth/middleware';
+import { readRequestSession } from './auth/session';
+import { isSameOrigin, canManage, activeOrgId, isAdminEmail } from './auth/middleware';
 import { dashboardOrigins } from './auth/routes';
 import {
-  listOwnedSites, claimSite, verifySite, removeSite,
+  listOwnedSites, listAllowlistedSites, claimSite, verifySite, removeSite,
+  withArticlePrefixes, setArticlePrefix, siteOrigins, siteOwner,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
 import { dataCorsHeaders } from './cors';
 import {
-  fetchAllowedOrigins, envAllowedOrigins, addKvAllowedOrigins, removeKvAllowedOrigins,
+  fetchAllowedOrigins, envAllowedOrigins, readKvAllowedOrigins, addKvAllowedOrigins, removeKvAllowedOrigins,
   CorruptAllowedOriginsError, ALLOWED_ORIGINS_KV_KEY,
 } from './allowed-origins';
-import { bareHostname } from './hostname';
+import { normalizeHostname, siteHostnameOfOrigin } from './hostname';
+import { isValidArticlePrefix, ARTICLE_PREFIX_HINT } from './article-prefix';
 
 const SITES_PATH = '/admin/sites';
 const VERIFY_PATH = '/admin/sites/verify';
@@ -54,13 +57,38 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   }
 
   // Session mode: org-scoped management of the active organization's sites.
-  const session = await readSession(request, env.SESSION_SECRET || '');
+  const session = await readRequestSession(request, env);
   if (!session) {
     const hint = isVerify
       ? 'Verifying a site claim needs a dashboard session. Sign in via /api/auth/login.'
       : 'Sign in via /api/auth/login or include X-API-Key.';
     return Response.json({ error: 'Unauthorized', hint }, { status: 401, headers: cors });
   }
+
+  // API-key session (self-hosted, no OIDC): belongs to no org and has the
+  // X-API-Key's authority, so its sites are the global /track allowlist and
+  // adding or removing one edits that list directly (single tenant: no DNS
+  // claim). Mutations keep the same-origin CSRF guard.
+  if (session.kind === 'api_key') {
+    if (isVerify) {
+      return Response.json({ error: 'Not available for API-key sessions', hint: 'API-key sessions add sites directly with POST /admin/sites; there is no claim to verify.' }, { status: 403, headers: cors });
+    }
+    if (request.method === 'GET') {
+      return Response.json({ sites: await withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env)) }, { headers: cors });
+    }
+    if (!['POST', 'DELETE', 'PATCH'].includes(request.method)) {
+      return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
+    }
+    if (!isSameOrigin(request, dashboardOrigins(env))) {
+      return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
+    }
+    if (request.method === 'PATCH') {
+      const change = await parseArticlePrefixPatch(request, cors);
+      return change instanceof Response ? change : saveArticlePrefix(env, change, cors);
+    }
+    return handleApiKeySessionSiteChange(request, env, cors);
+  }
+
   const orgId = activeOrgId(session);
   if (!orgId) return Response.json({ error: 'No active organization' }, { status: 403, headers: cors });
 
@@ -70,8 +98,26 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'GET') {
-    const sites = await listOwnedSites(env.SITE_CONFIG, orgId);
+    const sites = await withArticlePrefixes(env.SITE_CONFIG, await listOwnedSites(env.SITE_CONFIG, orgId));
     return Response.json({ sites }, { headers: cors });
+  }
+
+  // Per-site settings: owner/admin of the org that owns the site, or a
+  // superadmin for any site. Same CSRF guard as the other mutations.
+  if (request.method === 'PATCH') {
+    if (!isSameOrigin(request, dashboardOrigins(env))) {
+      return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
+    }
+    const superadmin = isAdminEmail(env.ADMIN_EMAILS, session.email);
+    if (!superadmin && !canManage(session)) {
+      return Response.json({ error: 'Insufficient role for this action' }, { status: 403, headers: cors });
+    }
+    const change = await parseArticlePrefixPatch(request, cors);
+    if (change instanceof Response) return change;
+    if (!superadmin && !(await listOwnedSites(env.SITE_CONFIG, orgId)).some((s) => s.hostname === change.hostname)) {
+      return Response.json({ error: 'Forbidden', hint: 'This site is not in your active organization.' }, { status: 403, headers: cors });
+    }
+    return saveArticlePrefix(env, change, cors);
   }
 
   // Mutations require owner/admin role + a same-origin request (CSRF defense).
@@ -80,11 +126,13 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
       return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
     }
     if (!canManage(session)) {
-      return Response.json({ error: 'Rooli ei riitä tähän toimintoon' }, { status: 403, headers: cors });
+      return Response.json({ error: 'Insufficient role for this action' }, { status: 403, headers: cors });
     }
-    const body = await request.json().catch(() => ({})) as { hostname?: string; origin?: string; label?: string };
-    const hostname = normalizeHostname(body.hostname || body.origin);
+    const body = await readJsonObject(request);
+    if (!body) return Response.json({ error: 'Bad Request', hint: 'Body must be a JSON object, e.g. { "hostname": "example.com" }' }, { status: 400, headers: cors });
+    const hostname = normalizeHostname(stringField(body, 'hostname') || stringField(body, 'origin'));
     if (!hostname) return Response.json({ error: 'hostname required', hint: 'Pass a plain hostname, e.g. example.com' }, { status: 400, headers: cors });
+    const label = stringField(body, 'label');
 
     if (request.method === 'DELETE') {
       const sites = await removeSite(env.SITE_CONFIG, orgId, hostname);
@@ -96,10 +144,10 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
     // an org can't read a site it doesn't provably control.
     try {
       if (isVerify) {
-        const sites = await verifySite(env.SITE_CONFIG, orgId, hostname, body.label);
+        const sites = await verifySite(env.SITE_CONFIG, orgId, hostname, label);
         return Response.json({ verified: true, sites }, { headers: cors });
       }
-      const result = await claimSite(env.SITE_CONFIG, orgId, hostname, body.label);
+      const result = await claimSite(env.SITE_CONFIG, orgId, hostname, label);
       if ('pending' in result) {
         return Response.json(result, { status: 202, headers: cors });
       }
@@ -126,24 +174,91 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * Accepts a bare hostname or an origin URL and returns the site's bare hostname
- * (lowercase, leading `www.` removed, as /track stores it in blob10), or null
- * if invalid.
+ * POST/DELETE /admin/sites `{ hostname }` from an API-key session: add or
+ * remove the site's /track origins in the global allowlist, like the
+ * X-API-Key path does with `{ origin }`. Answers in the session shape,
+ * `{ sites: [{ hostname, label, article_prefix? }] }`.
+ *
+ * POST adds https://<host> and https://www.<host> (the pair a verified claim
+ * grants). DELETE removes every KV origin of the site, whatever its scheme,
+ * port or www. form, so /track stops accepting it, and clears its settings.
+ * A site that ALLOWED_ORIGINS lists answers 409 and nothing changes: it stays
+ * tracked until wrangler.toml drops it.
  */
-export function normalizeHostname(input: string | undefined): string | null {
-  const raw = (input || '').trim();
-  if (!raw) return null;
-  let host = raw;
-  if (raw.includes('://')) {
-    try { host = new URL(raw).hostname; } catch { return null; }
-  } else if (raw.includes('/')) {
-    host = raw.split('/')[0];
+async function handleApiKeySessionSiteChange(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body) return Response.json({ error: 'Bad Request', hint: 'Body must be a JSON object, e.g. { "hostname": "example.com" }' }, { status: 400, headers: cors });
+  const hostname = normalizeHostname(stringField(body, 'hostname') || stringField(body, 'origin'));
+  if (!hostname) return Response.json({ error: 'hostname required', hint: 'Pass a plain hostname, e.g. { "hostname": "example.com" }' }, { status: 400, headers: cors });
+  const listSitesNow = async () => withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env));
+
+  if (request.method === 'POST') {
+    // Allowlisted sites are named by their hostname; there is nowhere to keep
+    // a label, so refuse one instead of dropping it silently.
+    if (stringField(body, 'label')) {
+      return Response.json({ error: 'label not supported', hint: 'Sites added from an API-key session are listed by hostname; send { "hostname" } without a label.' }, { status: 400, headers: cors });
+    }
+    await addKvAllowedOrigins(env.SITE_CONFIG, siteOrigins(hostname));
+    return Response.json({ sites: await listSitesNow() }, { headers: cors });
   }
-  host = bareHostname(host.toLowerCase());
-  // Require a real dotted hostname: labels of [a-z0-9-] (no leading/trailing
-  // hyphen), at least two labels, no leading/trailing/double dots.
-  const HOSTNAME = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/;
-  return HOSTNAME.test(host) ? host : null;
+
+  const ofSite = (origins: string[]) => origins.filter((o) => siteHostnameOfOrigin(o) === hostname);
+  const configured = ofSite(envAllowedOrigins(env));
+  if (configured.length) {
+    return Response.json({
+      error: 'site is still configured in ALLOWED_ORIGINS',
+      hint: `ALLOWED_ORIGINS lists ${configured.join(', ')}, so /track keeps accepting this site and nothing was removed. Remove it from wrangler.toml, redeploy, then remove the site again.`,
+      sites: await listSitesNow(),
+    }, { status: 409, headers: cors });
+  }
+  await removeKvAllowedOrigins(env.SITE_CONFIG, ofSite(await readKvAllowedOrigins(env.SITE_CONFIG)));
+  await setArticlePrefix(env.SITE_CONFIG, hostname, null);
+  return Response.json({ sites: await listSitesNow() }, { headers: cors });
+}
+
+/** The parsed JSON body when it is an object, otherwise null (invalid JSON, `null`, arrays, scalars). */
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  let body: unknown;
+  try { body = await request.json(); } catch { return null; }
+  return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
+}
+
+function stringField(body: Record<string, unknown>, name: string): string | undefined {
+  const value = body[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+interface ArticlePrefixChange {
+  hostname: string;
+  /** null clears the setting. */
+  prefix: string | null;
+}
+
+/**
+ * Parse a PATCH /admin/sites body `{ site, article_prefix }`. `null` or `""`
+ * clears the prefix; anything else must pass isValidArticlePrefix. Returns the
+ * change or a 400 Response.
+ */
+async function parseArticlePrefixPatch(request: Request, cors: Record<string, string>): Promise<ArticlePrefixChange | Response> {
+  const usage = 'Body must be JSON, e.g. { "site": "example.com", "article_prefix": "/a/" }; send null or "" to clear the prefix.';
+  let body: unknown;
+  try { body = await request.json(); } catch {
+    return Response.json({ error: 'Bad Request', hint: usage }, { status: 400, headers: cors });
+  }
+  const fields = (body && typeof body === 'object' ? body : {}) as { site?: unknown; article_prefix?: unknown };
+  const hostname = normalizeHostname(typeof fields.site === 'string' ? fields.site : undefined);
+  if (!hostname) return Response.json({ error: 'site required', hint: usage }, { status: 400, headers: cors });
+  const raw = fields.article_prefix;
+  if (raw === null || raw === '') return { hostname, prefix: null };
+  if (!isValidArticlePrefix(raw)) {
+    return Response.json({ error: 'Invalid article_prefix', hint: `${ARTICLE_PREFIX_HINT} Send null or "" to clear it.` }, { status: 400, headers: cors });
+  }
+  return { hostname, prefix: raw };
+}
+
+async function saveArticlePrefix(env: Env, change: ArticlePrefixChange, cors: Record<string, string>): Promise<Response> {
+  await setArticlePrefix(env.SITE_CONFIG, change.hostname, change.prefix);
+  return Response.json({ site: change.hostname, article_prefix: change.prefix }, { headers: cors });
 }
 
 /**
@@ -153,6 +268,11 @@ export function normalizeHostname(input: string | undefined): string | null {
  * answers 409 while the env var still lists the origin.
  */
 async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+  if (request.method === 'PATCH') {
+    const change = await parseArticlePrefixPatch(request, cors);
+    return change instanceof Response ? change : saveArticlePrefix(env, change, cors);
+  }
+
   if (request.method === 'GET') {
     return Response.json({ sites: await fetchAllowedOrigins(env) }, { headers: cors });
   }
@@ -182,6 +302,7 @@ async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<s
   // DELETE. Always drop the KV copy: older releases copied the whole env
   // list into KV, and that copy would keep an origin allowed after it is
   // removed from wrangler.toml.
+  const wasInKv = (await readKvAllowedOrigins(env.SITE_CONFIG)).includes(origin);
   await removeKvAllowedOrigins(env.SITE_CONFIG, [origin]);
   const sites = await fetchAllowedOrigins(env);
   if (envAllowedOrigins(env).includes(origin)) {
@@ -190,6 +311,15 @@ async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<s
       hint: 'Removed from the runtime (KV) list, but the ALLOWED_ORIGINS env var still lists it, so /track keeps accepting it. Remove it from wrangler.toml and redeploy.',
       sites,
     }, { status: 409, headers: cors });
+  }
+  // The site's settings go with its last origin: once this call removed the
+  // last one, /track no longer accepts the site and whoever adds it next
+  // starts clean. An org-owned site keeps them: they belong to the owner,
+  // and removeSite/verifySite manage them.
+  const hostname = siteHostnameOfOrigin(origin);
+  if (wasInKv && hostname && !sites.some((o) => siteHostnameOfOrigin(o) === hostname)
+    && !(await siteOwner(env.SITE_CONFIG, hostname))) {
+    await setArticlePrefix(env.SITE_CONFIG, hostname, null);
   }
   return Response.json({ sites }, { headers: cors });
 }

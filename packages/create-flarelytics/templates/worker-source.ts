@@ -370,8 +370,10 @@ function perSampledEvent(numerator: string): string {
 
 export const QUERY_TEMPLATES: Record<string, {
   description: string;
-  sql: (ds: string, p: string, site: string, eventName: string, page: string) => string;
+  sql: (ds: string, p: string, site: string, eventName: string, page: string, prefix?: string) => string;
   requiresPage?: boolean;
+  /** Needs a validated ?prefix= article path (see isValidArticlePrefix) */
+  requiresPrefix?: boolean;
   /** Filter keys this query cannot honour; the handler answers 400 instead of returning wrong data */
   unsupportedFilters?: string[];
   /** Live queries ignore the period param and use hardcoded short intervals */
@@ -536,13 +538,16 @@ export const QUERY_TEMPLATES: Record<string, {
     `,
   },
   'top-pages-stories': {
-    description: 'Top story pages (path starts with /a/) with views and unique visitors',
-    sql: (ds, p, site) => `
+    description: 'Top article pages under ?prefix= (required, e.g. /a/ or /blog/) with views and unique visitors',
+    requiresPrefix: true,
+    // startsWith, not LIKE: Analytics Engine documents no LIKE escape, and `_`
+    // in a valid prefix would otherwise match any character.
+    sql: (ds, p, site, _eventName, _page, prefix) => `
       SELECT blob1 AS path,
         SUM(_sample_interval * double1) AS views,
         COUNT(DISTINCT blob9) AS visitors
       FROM ${ds}
-      WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'pageview' AND blob10 = '${site}' AND blob1 LIKE '/a/%'
+      WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'pageview' AND blob10 = '${site}' AND startsWith(blob1, '${prefix}')
       GROUP BY path ORDER BY views DESC LIMIT 20
     `,
   },
@@ -881,6 +886,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const siteParam = url.searchParams.get('site');
   const eventNameParam = url.searchParams.get('event_name') || '';
   const pageParam = url.searchParams.get('page') || '';
+  const prefixParam = url.searchParams.get('prefix') || '';
   const filterClauses = parseFilters(url);
 
   const validQueries = Object.keys(QUERY_TEMPLATES);
@@ -941,7 +947,15 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam), filterClauses);
+  // Article queries need ?prefix=, matched literally with startsWith(): one or
+  // more unreserved-character segments between slashes, at most 64 chars.
+  if (template.requiresPrefix) {
+    if (prefixParam.length > 64 || !/^\/[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*\/$/.test(prefixParam)) {
+      return Response.json({ error: 'Missing or invalid param: prefix', hint: 'Add ?prefix=/a/ (your article path prefix). It starts and ends with /, uses only letters, digits and . _ ~ -, and is at most 64 characters.' }, { status: 400, headers: cors });
+    }
+  }
+
+  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam, prefixParam), filterClauses);
 
   try {
     const response = await fetch(

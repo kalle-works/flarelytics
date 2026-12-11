@@ -1,6 +1,6 @@
 /**
- * Auth HTTP handlers: OIDC login, callback, logout, current-user, and
- * switch-org. Mirrors the helpparibotti auth route, with the palvelureppu
+ * Auth HTTP handlers: OIDC login, callback, logout, current-user, switch-org,
+ * and the API-key login for deployments without OIDC. Mirrors the helpparibotti auth route, with the palvelureppu
  * subscription/billing check removed — any authenticated palvelureppu user gets
  * their organizations.
  *
@@ -14,13 +14,16 @@ import {
   buildAuthorizeUrl, exchangeCode, verifyIdToken, verifiedEmail, buildEndSessionUrl,
 } from './oidc';
 import {
-  createSessionCookie, readSession, clearSessionCookieHeader, buildOrgList,
+  createSessionCookie, readRequestSession, clearSessionCookieHeader, buildOrgList,
+  isOidcConfigured, apiKeyFingerprint,
 } from './session';
 import {
   maybeRefreshSession, storeRefreshToken, deleteRefreshToken,
 } from './session-refresh';
 import { activeOrgId, isSameOrigin } from './middleware';
-import { listOwnedSites } from './sites-store';
+import { listOwnedSites, listAllowlistedSites, withArticlePrefixes } from './sites-store';
+import { hmacSha256, timingSafeEqual } from './crypto';
+import { readCappedBody } from '../read-body';
 
 const CALLBACK_PATH = '/api/auth/oidc/callback';
 const OIDC_SCOPE = 'openid email profile orgs roles offline_access';
@@ -35,21 +38,37 @@ export interface AuthEnv {
   DASHBOARD_URL?: string;
   COOKIE_DOMAIN?: string;
   ADMIN_EMAILS?: string;
+  QUERY_API_KEY?: string;
+  ALLOWED_ORIGINS?: string;
 }
+
+/**
+ * DASHBOARD_URL as a URL, or null when it is unset or not an http(s) URL.
+ * Anything else (`app.example.com` without a scheme, `data:`, ...) has the
+ * opaque origin "null", which sandboxed and data: pages also send, so it must
+ * never become a trusted origin.
+ */
+export function dashboardUrl(env: AuthEnv): URL | null {
+  try {
+    const url = new URL(env.DASHBOARD_URL || '');
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+const DASHBOARD_URL_HINT = 'Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard\'s http(s) URL (e.g. https://app.example.com; http://localhost:4321 in .dev.vars for local development) and deploy.';
 
 /** Dashboard origins permitted for credentialed CORS + the CSRF same-origin guard. */
 export function dashboardOrigins(env: AuthEnv): string[] {
-  const origins: string[] = [];
-  if (env.DASHBOARD_URL) {
-    try { origins.push(new URL(env.DASHBOARD_URL).origin); } catch { /* ignore */ }
-  }
-  // Only trust the local dev origin when no production dashboard is configured
-  // (or it is itself local). Otherwise production would grant credentialed CORS
-  // + pass the CSRF same-origin guard for http://localhost:4321.
-  if (!env.DASHBOARD_URL || env.DASHBOARD_URL.includes('localhost')) {
-    origins.push('http://localhost:4321');
-  }
-  return origins;
+  const url = dashboardUrl(env);
+  if (!url) return [];
+  const origins = [url.origin];
+  // Trust the local dev origin only when the configured dashboard is itself
+  // local. Never by default: a worker without DASHBOARD_URL would otherwise
+  // grant credentialed CORS and pass the CSRF guard for http://localhost:4321.
+  if (url.hostname === 'localhost') origins.push('http://localhost:4321');
+  return [...new Set(origins)];
 }
 
 /** Credentialed CORS headers — echoes the request origin only if it is an allowed dashboard origin. */
@@ -57,7 +76,7 @@ export function authCorsHeaders(request: Request, env: AuthEnv): Record<string, 
   const origin = request.headers.get('Origin') || '';
   const allowed = dashboardOrigins(env).includes(origin);
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Max-Age': '86400',
@@ -67,8 +86,15 @@ export function authCorsHeaders(request: Request, env: AuthEnv): Record<string, 
   return headers;
 }
 
-function homeUrl(env: AuthEnv): string {
-  return env.DASHBOARD_URL || 'http://localhost:4321/';
+/** Where sign-in and sign-out return to: the configured dashboard, never a default. */
+function homeUrl(env: AuthEnv): string | null {
+  return dashboardUrl(env)?.href ?? null;
+}
+
+function dashboardUrlMissing(): Response {
+  return new Response(JSON.stringify({ error: 'DASHBOARD_URL is not set or invalid', hint: DASHBOARD_URL_HINT }), {
+    status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
 }
 
 function originOf(request: Request): string {
@@ -90,17 +116,19 @@ export function safeReturnTo(raw: unknown): string {
   return raw;
 }
 
-/** Resolve a return_to path into an absolute dashboard URL. */
-function dashboardRedirect(env: AuthEnv, returnTo: string): string {
-  const base = homeUrl(env).replace(/\/+$/, '');
-  return base + safeReturnTo(returnTo);
+/** Resolve a return_to path into an absolute dashboard URL (homeUrl is checked by the caller). */
+function dashboardRedirect(home: string, returnTo: string): string {
+  return home.replace(/\/+$/, '') + safeReturnTo(returnTo);
 }
 
 export async function handleLogin(request: Request, env: AuthEnv): Promise<Response> {
   const { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, SESSION_SECRET: secret } = env;
   if (!issuer || !clientId || !secret) {
-    return new Response('SSO ei ole konfiguroitu', { status: 503 });
+    return new Response('SSO is not configured', { status: 503 });
   }
+  // Sign-in ends with a redirect to the dashboard; without a configured one
+  // there is nowhere safe to send the user.
+  if (!homeUrl(env)) return dashboardUrlMissing();
   const redirectUri = env.OIDC_REDIRECT_URI || originOf(request) + CALLBACK_PATH;
   const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
   const { verifier, challenge } = await generatePkce();
@@ -118,8 +146,10 @@ export async function handleLogin(request: Request, env: AuthEnv): Promise<Respo
 export async function handleCallback(request: Request, env: AuthEnv): Promise<Response> {
   const { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: clientSecret, SESSION_SECRET: secret } = env;
   if (!issuer || !clientId || !secret) {
-    return new Response('SSO ei ole konfiguroitu', { status: 503 });
+    return new Response('SSO is not configured', { status: 503 });
   }
+  const home = homeUrl(env);
+  if (!home) return dashboardUrlMissing();
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
@@ -132,11 +162,11 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
     return new Response(msg, { status, headers: h });
   }
 
-  if (errorParam) return errResponse('Kirjautuminen peruutettu: ' + errorParam);
-  if (!code || !state) return errResponse('Virheellinen callback-pyyntö');
+  if (errorParam) return errResponse('Sign-in was cancelled: ' + errorParam);
+  if (!code || !state) return errResponse('Invalid callback request');
 
   const flow = await readOidcFlowCookie(request, secret);
-  if (!flow || flow.state !== state) return errResponse('Istunto vanhentunut tai CSRF-virhe');
+  if (!flow || flow.state !== state) return errResponse('Sign-in flow expired or failed the CSRF check');
 
   let idToken: string | undefined, grantedScope = '', refreshToken: string | null = null;
   try {
@@ -146,27 +176,27 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
     grantedScope = tokens.scope || '';
     refreshToken = tokens.refresh_token || null;
   } catch (e) {
-    return errResponse('Token-vaihto epäonnistui: ' + (e as Error).message, 502);
+    return errResponse('Token exchange failed: ' + (e as Error).message, 502);
   }
 
   let claims;
   try {
     claims = await verifyIdToken({ idToken: idToken as string, issuer, clientId, expectedNonce: flow.nonce });
   } catch (e) {
-    return errResponse('ID-token virheellinen: ' + (e as Error).message, 401);
+    return errResponse('Invalid ID token: ' + (e as Error).message, 401);
   }
 
   const { name, picture, sub } = claims;
   // Only a provider-verified address goes into the session (it gates ADMIN_EMAILS).
   const email = verifiedEmail(claims);
-  if (!sub) return errResponse('ID-token ilman subjektia', 401);
+  if (!sub) return errResponse('ID token has no subject', 401);
 
   // Fail-safe: if the orgs scope was not granted the org model is misconfigured.
   // Don't read that as "0 organizations" — distinguish a non-granted scope from a
   // genuinely empty membership.
   const orgsGranted = grantedScope.split(/\s+/).includes('orgs');
   if (!orgsGranted) {
-    return errResponse('Organisaatiotuki ei ole konfiguroitu (orgs-scope puuttuu)', 503);
+    return errResponse('Organization support is not configured (the orgs scope was not granted)', 503);
   }
 
   const orgs = buildOrgList(sub, Array.isArray(claims.orgs) ? claims.orgs : []);
@@ -181,7 +211,7 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
   // refresh without re-login.
   if (refreshToken) await storeRefreshToken(env, sid, refreshToken);
 
-  const headers = new Headers({ Location: dashboardRedirect(env, flow.return_to), 'Cache-Control': 'no-store' });
+  const headers = new Headers({ Location: dashboardRedirect(home, flow.return_to), 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', cookieHeader);
   headers.append('Set-Cookie', clearFlow);
   return new Response(null, { status: 302, headers });
@@ -189,7 +219,7 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
 
 export async function handleLogout(request: Request, env: AuthEnv): Promise<Response> {
   const { OIDC_ISSUER: issuer } = env;
-  const session = await readSession(request, env.SESSION_SECRET || '').catch(() => null);
+  const session = await readRequestSession(request, env).catch(() => null);
   // Only delete the stored refresh token on a same-origin request — prevents a
   // cross-site `<img src=.../logout>` from killing a victim's refresh token
   // (denial-of-session CSRF). The cookie is cleared unconditionally below, which
@@ -199,10 +229,21 @@ export async function handleLogout(request: Request, env: AuthEnv): Promise<Resp
   }
   const clearSession = clearSessionCookieHeader(env.COOKIE_DOMAIN);
   const clearFlow = clearOidcFlowCookieHeader();
-  let redirectUrl = homeUrl(env);
-  if (issuer) {
+  const home = homeUrl(env);
+  if (!home) {
+    // No dashboard to return to: clear the cookies and say so.
+    const headers = new Headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    headers.append('Set-Cookie', clearSession);
+    headers.append('Set-Cookie', clearFlow);
+    return new Response('Signed out.', { status: 200, headers });
+  }
+  let redirectUrl = home;
+  // OIDC end-session only for SSO deployments. API-key sessions are honoured
+  // only while OIDC is not configured, so signing out of one just clears the
+  // cookie and returns to the dashboard.
+  if (issuer && isOidcConfigured(env)) {
     try {
-      redirectUrl = (await buildEndSessionUrl({ issuer, postLogoutRedirectUri: homeUrl(env) })) || homeUrl(env);
+      redirectUrl = (await buildEndSessionUrl({ issuer, postLogoutRedirectUri: home })) || home;
     } catch { /* fall back to home */ }
   }
   const headers = new Headers({ Location: redirectUrl });
@@ -213,11 +254,22 @@ export async function handleLogout(request: Request, env: AuthEnv): Promise<Resp
 
 export async function handleMe(request: Request, env: AuthEnv): Promise<Response> {
   const cors = authCorsHeaders(request, env);
-  let session = await readSession(request, env.SESSION_SECRET || '');
+  let session = await readRequestSession(request, env);
   if (!session) {
     return new Response(JSON.stringify({ authenticated: false }), {
       status: 401, headers: { 'Content-Type': 'application/json', ...cors },
     });
+  }
+
+  if (session.kind === 'api_key') {
+    // No user, no org: the API key reaches every allowlisted site.
+    return new Response(JSON.stringify({
+      authenticated: true,
+      kind: 'api_key',
+      email: '', name: '', picture: '', sub: null,
+      orgs: [], active_org: null, role: null,
+      sites: await withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env)),
+    }), { headers: { 'Content-Type': 'application/json', ...cors } });
   }
 
   // Silent refresh: pull fresh orgs/roles if stale and set an updated cookie.
@@ -227,17 +279,18 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
     session = r.session as typeof session;
     refreshCookie = r.cookieHeader;
   } catch (e) {
-    console.warn('[auth/me] refresh ohitettu:', (e as Error).message);
+    console.warn('[auth/me] refresh skipped:', (e as Error).message);
   }
 
   const activeId = activeOrgId(session);
   const active = (session.orgs || []).find((o) => o.id === activeId) || null;
-  const sites = activeId ? await listOwnedSites(env.SITE_CONFIG, activeId) : [];
+  const sites = activeId ? await withArticlePrefixes(env.SITE_CONFIG, await listOwnedSites(env.SITE_CONFIG, activeId)) : [];
 
   const headers = new Headers({ 'Content-Type': 'application/json', ...cors });
   if (refreshCookie) headers.append('Set-Cookie', refreshCookie);
   return new Response(JSON.stringify({
     authenticated: true,
+    kind: 'sso',
     email: session.email,
     name: session.name,
     picture: session.picture,
@@ -261,13 +314,13 @@ export async function handleSwitchOrg(request: Request, env: AuthEnv): Promise<R
   if (!isSameOrigin(request, dashboardOrigins(env))) {
     return jsonError('Forbidden', 403, cors);
   }
-  const session = await readSession(request, env.SESSION_SECRET || '');
+  const session = await readRequestSession(request, env);
   if (!session) return jsonError('Unauthorized', 401, cors);
 
   let body: { org_id?: string };
-  try { body = await request.json(); } catch { return jsonError('Virheellinen pyyntö', 400, cors); }
+  try { body = await request.json(); } catch { return jsonError('Invalid request body', 400, cors); }
   const targetId = body && body.org_id;
-  if (!targetId) return jsonError('org_id puuttuu', 400, cors);
+  if (!targetId) return jsonError('org_id is required', 400, cors);
 
   const target = (session.orgs || []).find((o) => o.id === targetId);
   if (!target) return jsonError('Forbidden', 403, cors); // no membership → no existence hint
@@ -281,6 +334,102 @@ export async function handleSwitchOrg(request: Request, env: AuthEnv): Promise<R
   const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors });
   headers.append('Set-Cookie', cookieHeader);
   return new Response(JSON.stringify({ ok: true, active_org: target.id, role: target.role }), { headers });
+}
+
+/**
+ * Sign-in methods this deployment offers, for the dashboard's sign-in screen.
+ * Exactly one is available: SSO when OIDC is configured, otherwise API-key
+ * login when QUERY_API_KEY is set.
+ */
+export function loginMethods(env: AuthEnv): { oidc: boolean; apiKey: boolean } {
+  const oidc = isOidcConfigured(env);
+  return { oidc, apiKey: !oidc && !!env.QUERY_API_KEY };
+}
+
+/** GET /api/auth/methods — unauthenticated; tells the dashboard which sign-in to render. */
+export function handleMethods(request: Request, env: AuthEnv): Response {
+  return new Response(JSON.stringify(loginMethods(env)), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...authCorsHeaders(request, env) },
+  });
+}
+
+/** Fixed pause before answering a wrong key: a cheap brake on guessing, without a rate-limit store. */
+export const KEY_LOGIN_FAILURE_DELAY_MS = 1000;
+/** `{ "key": "..." }` never needs more; larger bodies get 413 before parsing. */
+export const KEY_LOGIN_MAX_BODY_BYTES = 4096;
+/** Longer submitted keys are rejected before hashing. */
+export const KEY_LOGIN_MAX_KEY_LENGTH = 512;
+
+/**
+ * POST /api/auth/key-login `{ "key": string }` — dashboard sign-in for
+ * self-hosted deployments without OIDC. A correct QUERY_API_KEY gets the same
+ * signed session cookie as SSO, marked `kind: 'api_key'` and carrying a
+ * fingerprint of the key, so rotating QUERY_API_KEY ends the session.
+ *
+ * Answers 404 when OIDC is configured: on an SSO deployment the endpoint does
+ * not exist, and a 503 would read as a temporary outage worth retrying.
+ */
+export async function handleKeyLogin(
+  request: Request, env: AuthEnv, { failureDelayMs = KEY_LOGIN_FAILURE_DELAY_MS }: { failureDelayMs?: number } = {},
+): Promise<Response> {
+  const cors = authCorsHeaders(request, env);
+  const json = (body: unknown, status: number, extra: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), {
+      status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors, ...extra },
+    });
+
+  if (isOidcConfigured(env)) {
+    return json({ error: 'Not Found', hint: 'This deployment signs in with SSO. Use GET /api/auth/login; X-API-Key keeps working for programmatic access.' }, 404);
+  }
+  // The CSRF guard below only means something against an explicit dashboard
+  // origin; never fall back to a default one for a full-access sign-in.
+  if (!dashboardUrl(env)) {
+    return json({ error: 'DASHBOARD_URL is not set or invalid', hint: `API-key sign-in only accepts requests from the dashboard's origin. ${DASHBOARD_URL_HINT}` }, 503);
+  }
+  if (!isSameOrigin(request, dashboardOrigins(env))) return json({ error: 'Forbidden' }, 403);
+  if (!env.QUERY_API_KEY) {
+    return json({ error: 'API-key login is not configured', hint: 'Set the key with `wrangler secret put QUERY_API_KEY`, then sign in with it.' }, 503);
+  }
+  // Submitted keys over the cap are refused before hashing, so a longer
+  // configured key could never sign in: say so instead of answering 401.
+  if (env.QUERY_API_KEY.length > KEY_LOGIN_MAX_KEY_LENGTH) {
+    return json({ error: 'QUERY_API_KEY is too long for API-key sign-in', hint: `Key sign-in accepts keys up to ${KEY_LOGIN_MAX_KEY_LENGTH} characters. Rotate to a shorter key with \`wrangler secret put QUERY_API_KEY\` (e.g. \`openssl rand -hex 32\`).` }, 503);
+  }
+  const secret = env.SESSION_SECRET;
+  if (!secret) {
+    return json({ error: 'SESSION_SECRET is not set', hint: 'API-key login issues a signed session cookie. Run `wrangler secret put SESSION_SECRET` with a random value of at least 32 characters, then sign in again.' }, 503);
+  }
+
+  const text = await readCappedBody(request, KEY_LOGIN_MAX_BODY_BYTES);
+  if (text === null) {
+    return json({ error: 'Payload Too Large', hint: `The request body must not exceed ${KEY_LOGIN_MAX_BODY_BYTES} bytes.` }, 413);
+  }
+  let provided = '';
+  try {
+    const body = JSON.parse(text) as { key?: unknown } | null;
+    if (body && typeof body.key === 'string') provided = body.key;
+  } catch { /* treated like a wrong key */ }
+
+  const reject = async (reason: string) => {
+    // Never log key material: only why the attempt failed.
+    console.warn(`[auth/key-login] rejected sign-in attempt: ${reason}`);
+    if (failureDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, failureDelayMs));
+    return json({ error: 'Invalid API key' }, 401);
+  };
+  if (!provided) return reject('no key in the request body');
+  if (provided.length > KEY_LOGIN_MAX_KEY_LENGTH) return reject(`key longer than ${KEY_LOGIN_MAX_KEY_LENGTH} characters`);
+
+  // Compare MACs, not the raw strings: equal length whatever was sent, so the
+  // comparison time says nothing about the key's length or content.
+  const [given, expected] = await Promise.all([hmacSha256(secret, provided), hmacSha256(secret, env.QUERY_API_KEY)]);
+  if (!timingSafeEqual(given, expected)) return reject('wrong key');
+
+  const { cookieHeader } = await createSessionCookie({
+    email: '', sub: null, orgs: [], active_org: null, secret,
+    cookieDomain: env.COOKIE_DOMAIN,
+    kind: 'api_key', key_fp: await apiKeyFingerprint(secret, env.QUERY_API_KEY),
+  });
+  return json({ ok: true }, 200, { 'Set-Cookie': cookieHeader });
 }
 
 function jsonError(message: string, status: number, cors: Record<string, string> = {}): Response {

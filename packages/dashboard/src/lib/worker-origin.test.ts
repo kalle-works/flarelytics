@@ -1,19 +1,35 @@
 import { describe, it, expect } from 'vitest';
 import { resolveWorkerOrigin } from './worker-origin';
 
-describe('resolveWorkerOrigin', () => {
-  it('accepts an https origin and strips any path or trailing slash', () => {
-    expect(resolveWorkerOrigin('https://api.example.com/', '')).toBe('https://api.example.com');
-    expect(resolveWorkerOrigin('https://api.example.com/query?x=1', '')).toBe('https://api.example.com');
+const BUILT = 'https://api.flarelytics.dev';
+
+describe('resolveWorkerOrigin in a production build', () => {
+  it('ignores a ?worker= override that is not a loopback origin', () => {
+    expect(resolveWorkerOrigin('https://evil.example', BUILT, false)).toBe(BUILT);
+    expect(resolveWorkerOrigin('https://localhost.evil.example', BUILT, false)).toBe(BUILT);
+    expect(resolveWorkerOrigin('http://127.0.0.2:8787', BUILT, false)).toBe(BUILT);
   });
 
-  it('rejects javascript: and data: values and falls back to the configured base', () => {
-    expect(resolveWorkerOrigin('javascript:alert(1)//', 'https://api.flarelytics.dev')).toBe('https://api.flarelytics.dev');
-    expect(resolveWorkerOrigin('data:text/html,hi', 'https://api.flarelytics.dev')).toBe('https://api.flarelytics.dev');
+  it('accepts a loopback worker on any port, as an origin', () => {
+    expect(resolveWorkerOrigin('http://localhost:8787/', BUILT, false)).toBe('http://localhost:8787');
+    expect(resolveWorkerOrigin('http://127.0.0.1:9000/query', BUILT, false)).toBe('http://127.0.0.1:9000');
+    expect(resolveWorkerOrigin('http://[::1]:8787', BUILT, false)).toBe('http://[::1]:8787');
   });
+});
 
-  it('falls back when the param is missing or not a URL', () => {
-    expect(resolveWorkerOrigin(null, 'https://api.flarelytics.dev/')).toBe('https://api.flarelytics.dev');
-    expect(resolveWorkerOrigin('not a url', '')).toBe('');
+describe('resolveWorkerOrigin in a dev build', () => {
+  it('accepts any http(s) origin', () => {
+    expect(resolveWorkerOrigin('https://api.example.com/x', BUILT, true)).toBe('https://api.example.com');
+  });
+});
+
+describe('resolveWorkerOrigin, any build', () => {
+  it('never accepts javascript: or data: values, and falls back to the build-time worker', () => {
+    for (const allowAny of [true, false]) {
+      expect(resolveWorkerOrigin('javascript:alert(1)//', BUILT, allowAny)).toBe(BUILT);
+      expect(resolveWorkerOrigin('data:text/html,hi', BUILT, allowAny)).toBe(BUILT);
+    }
+    expect(resolveWorkerOrigin(null, BUILT + '/', false)).toBe(BUILT);
+    expect(resolveWorkerOrigin('not a url', '', true)).toBe('');
   });
 });

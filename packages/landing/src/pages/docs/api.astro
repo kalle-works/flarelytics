@@ -6,7 +6,7 @@ const queryCategories = [
     queries: [
       { name: 'top-pages', desc: 'Top pages by view count' },
       { name: 'top-pages-visitors', desc: 'Top pages by unique visitors' },
-      { name: 'top-pages-stories', desc: 'Top pages with engagement metrics' },
+      { name: 'top-pages-stories', desc: 'Top pages under an article path prefix, with unique visitors', extra: '?prefix=/a/' },
       { name: 'daily-views', desc: 'Pageviews per day' },
       { name: 'daily-unique-visitors', desc: 'Unique visitors per day' },
       { name: 'total-sessions', desc: 'Total session count in period' },

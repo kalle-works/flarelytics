@@ -1,0 +1,8 @@
+# Local `wrangler dev` overrides. Copy to .dev.vars (gitignored) and fill in.
+# The dashboard dev server runs on http://localhost:4321; the worker only
+# trusts and redirects to the dashboard named here.
+DASHBOARD_URL=http://localhost:4321
+# Signs the session cookie (SSO and API-key sign-in). Any random 32+ characters.
+SESSION_SECRET=replace-with-a-random-string-of-32-or-more-characters
+# Programmatic key and, without OIDC_*, the dashboard sign-in key.
+QUERY_API_KEY=dev-key

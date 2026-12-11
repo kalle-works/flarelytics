@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  listSites, siteOwner, claimSite, verifySite, removeSite,
+  listSites, siteOwner, claimSite, verifySite, removeSite, listAllowlistedSites, getArticlePrefix,
   SiteConflictError, NoClaimError, VerificationError,
   type PendingClaim,
 } from './sites-store';
@@ -122,6 +122,73 @@ describe('verifySite', () => {
     await claimSite(kv, 'org-1', 'example.com');
     await kv.put('site_owner:example.com', 'org-2');
     await expect(verifySite(kv, 'org-1', 'example.com', undefined, dohWith('x'))).rejects.toBeInstanceOf(SiteConflictError);
+  });
+});
+
+describe('site settings lifecycle', () => {
+  const PREFIX = JSON.stringify({ article_prefix: '/a/' });
+
+  it('a newly verified owner starts without the settings an earlier owner left', async () => {
+    const { kv } = mockKV();
+    await kv.put('site_settings:example.com', PREFIX);
+    const claim = await claimSite(kv, 'org-1', 'example.com') as PendingClaim;
+    await verifySite(kv, 'org-1', 'example.com', undefined, dohWith(claim.verification.value));
+    expect(await getArticlePrefix(kv, 'example.com')).toBeNull();
+  });
+
+  it('removing a site clears its settings, also when a first attempt failed halfway', async () => {
+    const { kv, store } = mockKV();
+    await kv.put('org:org-1:sites', JSON.stringify([{ hostname: 'a.com', label: 'a.com' }]));
+    await kv.put('site_owner:a.com', 'org-1');
+    await kv.put('site_settings:a.com', PREFIX);
+    // The settings delete fails once; the retry must still clear them.
+    let failSettingsDelete = true;
+    const flaky = {
+      ...kv,
+      get: kv.get, put: kv.put,
+      delete: async (k: string) => {
+        if (k === 'site_settings:a.com' && failSettingsDelete) { failSettingsDelete = false; throw new Error('KV unavailable'); }
+        store.delete(k);
+      },
+    } as unknown as KVNamespace;
+    await expect(removeSite(flaky, 'org-1', 'a.com')).rejects.toThrow('KV unavailable');
+    await removeSite(flaky, 'org-1', 'a.com');
+    expect(store.get('site_settings:a.com')).toBeUndefined();
+  });
+});
+
+describe('verifySite racing a verify by the same org', () => {
+  it('keeps the settings when the org already became owner during verification', async () => {
+    const { kv, store } = mockKV();
+    const claim = await claimSite(kv, 'org-1', 'example.com') as PendingClaim;
+    // The first owner read sees no owner; a concurrent verify of the same org
+    // then commits ownership and sets a prefix before the re-check.
+    let ownerReads = 0;
+    const racing = {
+      ...kv, put: kv.put, delete: kv.delete,
+      get: async (k: string) => {
+        if (k === 'site_owner:example.com' && ++ownerReads === 2) {
+          store.set('site_owner:example.com', 'org-1');
+          store.set('site_settings:example.com', JSON.stringify({ article_prefix: '/a/' }));
+        }
+        return store.get(k) ?? null;
+      },
+    } as unknown as KVNamespace;
+    await verifySite(racing, 'org-1', 'example.com', undefined, dohWith(claim.verification.value));
+    expect(await getArticlePrefix(kv, 'example.com')).toBe('/a/');
+    expect(await siteOwner(kv, 'example.com')).toBe('org-1');
+  });
+});
+
+describe('listAllowlistedSites', () => {
+  it('lists allowlisted origins as bare hostnames and leaves out loopback dev origins', async () => {
+    const { kv } = mockKV();
+    await kv.put('allowed_origins', JSON.stringify(['http://127.0.0.1:8787', 'https://www.added.com']));
+    const sites = await listAllowlistedSites({
+      ALLOWED_ORIGINS: 'https://example.com,http://localhost:4321,http://app.localhost:3000,http://[::1]:8080',
+      SITE_CONFIG: kv,
+    });
+    expect(sites.map((s) => s.hostname).sort()).toEqual(['added.com', 'example.com']);
   });
 });
 

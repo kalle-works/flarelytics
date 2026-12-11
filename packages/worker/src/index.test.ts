@@ -796,6 +796,76 @@ describe('GET /config', () => {
   });
 });
 
+describe('GET /query?q=top-pages-stories (article prefix)', () => {
+  function storiesReq(qs: string): Request {
+    return new Request(`https://worker.test/query?q=top-pages-stories&site=kiiru.fi${qs}`, { headers: { 'X-API-Key': 'test-key' } });
+  }
+
+  it('answers 400 with a hint when ?prefix= is missing or invalid, without running SQL', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const qs of ['', '&prefix=%2Fa%25%2F', '&prefix=%2Fa']) {
+        const res = await worker.fetch(storiesReq(qs), makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' }), {} as ExecutionContext);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toHaveProperty('hint');
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('answers a JSON 503 with CORS when the stored prefix cannot be read', async () => {
+    const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
+    vi.spyOn(env.SITE_CONFIG, 'get').mockRejectedValue(new Error('KV down'));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await worker.fetch(new Request('https://worker.test/query?q=top-pages-stories&site=kiiru.fi', {
+        headers: { 'X-API-Key': 'test-key', Origin: 'https://kiiru.fi' },
+      }), env, {} as ExecutionContext);
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { hint: string }).hint).toBeTruthy();
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://kiiru.fi');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('never lets a response built from the stored prefix be cached', async () => {
+    const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
+    await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      const fallback = await worker.fetch(storiesReq(''), env, {} as ExecutionContext);
+      expect(fallback.headers.get('Cache-Control')).toBe('private, no-store');
+      const explicit = await worker.fetch(storiesReq('&prefix=%2Fa%2F'), env, {} as ExecutionContext);
+      expect(explicit.headers.get('Cache-Control')).toContain('max-age=300');
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('falls back to the site\'s stored article_prefix when ?prefix= is absent; an explicit prefix wins', async () => {
+    const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
+    await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      expect((await worker.fetch(storiesReq(''), env, {} as ExecutionContext)).status).toBe(200);
+      expect(String(fetchMock.mock.calls[0][1]?.body)).toContain("startsWith(blob1, '/a/')");
+      expect((await worker.fetch(storiesReq('&prefix=%2Fblog%2F'), env, {} as ExecutionContext)).status).toBe(200);
+      expect(String(fetchMock.mock.calls[1][1]?.body)).toContain("startsWith(blob1, '/blog/')");
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('filters on the given prefix literally: `_` is not a wildcard', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      const res = await worker.fetch(storiesReq('&prefix=%2Fnews_fi%2F'), makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' }), {} as ExecutionContext);
+      expect(res.status).toBe(200);
+      const sql = String(fetchMock.mock.calls[0][1]?.body);
+      expect(sql).toContain("startsWith(blob1, '/news_fi/')");
+      expect(sql).not.toMatch(/LIKE/i);
+    } finally { fetchMock.mockRestore(); }
+  });
+});
+
 describe('GET /query?q=new-vs-returning', () => {
   it('returns 400 (query removed: cannot work with a daily-rotating visitor hash)', async () => {
     const res = await worker.fetch(
@@ -1492,10 +1562,300 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
 
 });
 
+// ── Per-site article prefix (PATCH /admin/sites) ─────────────────────────────
+describe('PATCH /admin/sites article_prefix', () => {
+  const SECRET = 'test-session-secret-at-least-32-chars-long';
+  const ORIGIN = 'https://app.flarelytics.dev';
+
+  function authEnv() {
+    return makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: ORIGIN, ADMIN_EMAILS: 'kalle@kalle.works' });
+  }
+  async function cookieFor(opts: Parameters<typeof createSessionCookie>[0]): Promise<string> {
+    const { cookieHeader } = await createSessionCookie(opts);
+    return cookieHeader.split(';')[0];
+  }
+  async function seedOwned(env: ReturnType<typeof authEnv>, orgId: string, host: string) {
+    await env.SITE_CONFIG.put(`org:${orgId}:sites`, JSON.stringify([{ hostname: host, label: host }]));
+    await env.SITE_CONFIG.put(`site_owner:${host}`, orgId);
+  }
+  function patch(body: unknown, headers: Record<string, string>): Request {
+    return new Request('https://worker.test/admin/sites', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+  }
+  async function meSites(env: ReturnType<typeof authEnv>, cookie: string) {
+    const res = await worker.fetch(new Request('https://worker.test/api/auth/me', { headers: { Cookie: cookie } }), env, {} as ExecutionContext);
+    return ((await res.json()) as { sites: { hostname: string; article_prefix?: string }[] }).sites;
+  }
+
+  it('an org admin sets and clears the prefix of an owned site, and /api/auth/me reports it', async () => {
+    const env = authEnv();
+    await seedOwned(env, 'org-a', 'kiiru.fi');
+    const cookie = await cookieFor({
+      email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'admin' }]), active_org: 'org-a', secret: SECRET,
+    });
+    const set = await worker.fetch(patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: cookie, Origin: ORIGIN }), env, {} as ExecutionContext);
+    expect(set.status).toBe(200);
+    expect(await meSites(env, cookie)).toEqual([{ hostname: 'kiiru.fi', label: 'kiiru.fi', article_prefix: '/a/' }]);
+
+    const clear = await worker.fetch(patch({ site: 'kiiru.fi', article_prefix: null }, { Cookie: cookie, Origin: ORIGIN }), env, {} as ExecutionContext);
+    expect(clear.status).toBe(200);
+    expect(await meSites(env, cookie)).toEqual([{ hostname: 'kiiru.fi', label: 'kiiru.fi' }]);
+  });
+
+  it('refuses a member, a request without a dashboard origin, a site of another org, and an invalid prefix', async () => {
+    const env = authEnv();
+    await seedOwned(env, 'org-a', 'kiiru.fi');
+    await env.SITE_CONFIG.put('site_owner:theirs.com', 'org-b');
+    // A stale entry: theirs.com is in org-a's list, but org-b owns it. Only
+    // ownership (listOwnedSites), not list membership, may authorize the PATCH.
+    await env.SITE_CONFIG.put('org:org-a:sites', JSON.stringify([
+      { hostname: 'kiiru.fi', label: 'kiiru.fi' }, { hostname: 'theirs.com', label: 'theirs.com' },
+    ]));
+    const member = await cookieFor({
+      email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'member' }]), active_org: 'org-a', secret: SECRET,
+    });
+    const admin = await cookieFor({
+      email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'admin' }]), active_org: 'org-a', secret: SECRET,
+    });
+    const cases: Array<[string, Request, number]> = [
+      ['member', patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: member, Origin: ORIGIN }), 403],
+      ['no origin', patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: admin }), 403],
+      ['foreign origin', patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: admin, Origin: 'https://evil.example' }), 403],
+      ['other org site', patch({ site: 'theirs.com', article_prefix: '/a/' }, { Cookie: admin, Origin: ORIGIN }), 403],
+      ['wildcard prefix', patch({ site: 'kiiru.fi', article_prefix: '/a%/' }, { Cookie: admin, Origin: ORIGIN }), 400],
+    ];
+    for (const [label, req, status] of cases) {
+      expect((await worker.fetch(req, env, {} as ExecutionContext)).status, label).toBe(status);
+    }
+    expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+    // A JSON `null` body is a bad request on every mutation, never a 500.
+    for (const method of ['POST', 'DELETE', 'PATCH']) {
+      const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+        method, headers: { Cookie: admin, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: 'null',
+      }), env, {} as ExecutionContext);
+      expect(res.status, `${method} null`).toBe(400);
+    }
+    expect(await env.SITE_CONFIG.get('site_settings:theirs.com')).toBeNull();
+  });
+
+  it('X-API-Key can set the prefix of any site (the deploy-time path for existing sites)', async () => {
+    const env = authEnv();
+    const res = await worker.fetch(patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { 'X-API-Key': 'test-key' }), env, {} as ExecutionContext);
+    expect(res.status).toBe(200);
+    expect(JSON.parse((await env.SITE_CONFIG.get('site_settings:kiiru.fi'))!)).toEqual({ article_prefix: '/a/' });
+  });
+});
+
+// ── API-key dashboard sessions (self-hosted, no OIDC) ────────────────────────
+describe('API-key login → dashboard session', () => {
+  const SECRET = 'test-session-secret-at-least-32-chars-long';
+  const ORIGIN = 'https://app.flarelytics.dev';
+
+  // No OIDC_* vars: this is a self-hosted deployment. makeEnv's key is 'test-key'.
+  function keyEnv(over: Record<string, unknown> = {}) {
+    return makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: ORIGIN, CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok', ...over });
+  }
+
+  async function signIn(env: ReturnType<typeof keyEnv>): Promise<string> {
+    const res = await worker.fetch(new Request('https://worker.test/api/auth/key-login', {
+      method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'test-key' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(200);
+    return /__Secure-fl_session=[^;]+/.exec(res.headers.get('Set-Cookie') ?? '')![0];
+  }
+
+  it('a correct key yields a cookie that lists the allowlisted sites and can query any of them', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+
+    const me = await worker.fetch(new Request('https://worker.test/api/auth/me', { headers: { Cookie: cookie } }), env, {} as ExecutionContext);
+    const body = await me.json() as { kind: string; sites: { hostname: string }[] };
+    expect(body.kind).toBe('api_key');
+    expect(body.sites.map((s) => s.hostname).sort()).toEqual(['example.com', 'kiiru.fi']);
+
+    // The Sites panel lists the same sites through /admin/sites.
+    const panel = await worker.fetch(new Request('https://worker.test/admin/sites', { headers: { Cookie: cookie } }), env, {} as ExecutionContext);
+    expect(panel.status).toBe(200);
+    expect(((await panel.json()) as { sites: { hostname: string }[] }).sites.map((s) => s.hostname).sort()).toEqual(['example.com', 'kiiru.fi']);
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      for (const site of ['example.com', 'kiiru.fi']) {
+        const res = await worker.fetch(
+          new Request(`https://worker.test/query?q=top-pages&site=${site}`, { headers: { Cookie: cookie } }),
+          env, {} as ExecutionContext,
+        );
+        expect(res.status).toBe(200);
+      }
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('adds and removes a site in the /track allowlist, no DNS claim', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const change = (method: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method, headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname: 'newsite.com' }),
+    }), env, {} as ExecutionContext);
+    const trackFrom = async (origin: string) => {
+      const { ctx } = makeCtx();
+      return (await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: origin }), env, ctx)).status;
+    };
+
+    const added = await change('POST');
+    expect(added.status).toBe(200);
+    expect(((await added.json()) as { sites: { hostname: string }[] }).sites.map((s) => s.hostname)).toContain('newsite.com');
+    expect(await trackFrom('https://newsite.com')).toBe(204);
+    expect(await trackFrom('https://www.newsite.com')).toBe(204);
+
+    const removed = await change('DELETE');
+    expect(removed.status).toBe(200);
+    expect(((await removed.json()) as { sites: { hostname: string }[] }).sites.map((s) => s.hostname)).not.toContain('newsite.com');
+    expect(await trackFrom('https://newsite.com')).toBe(403);
+  });
+
+  it('rejects a cross-origin add or remove made with the session cookie', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://keep.com']));
+    for (const [method, hostname] of [['POST', 'evil-added.com'], ['DELETE', 'keep.com']]) {
+      const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+        method, headers: { Cookie: cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname }),
+      }), env, {} as ExecutionContext);
+      expect(res.status).toBe(403);
+    }
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
+  });
+
+  it('sets and clears a site\'s article_prefix with PATCH, only from the dashboard origin', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const patch = (origin: string, prefix: string | null) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'PATCH', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ site: 'kiiru.fi', article_prefix: prefix }),
+    }), env, {} as ExecutionContext);
+
+    expect((await patch('https://evil.example', '/x/')).status).toBe(403);
+    expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+    expect((await patch(ORIGIN, '/a/')).status).toBe(200);
+    expect(JSON.parse((await env.SITE_CONFIG.get('site_settings:kiiru.fi'))!)).toEqual({ article_prefix: '/a/' });
+    expect((await patch(ORIGIN, null)).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+  });
+
+  it('removing a site drops every origin of it (any scheme, port, www.) and its settings', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify([
+      'https://newsite.com', 'http://newsite.com:8080', 'https://www.newsite.com', 'https://keep.com',
+    ]));
+    await env.SITE_CONFIG.put('site_settings:newsite.com', JSON.stringify({ article_prefix: '/a/' }));
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE', headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname: 'newsite.com' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(200);
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
+    expect(await env.SITE_CONFIG.get('site_settings:newsite.com')).toBeNull();
+    const { ctx } = makeCtx();
+    expect((await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: 'http://newsite.com:8080' }), env, ctx)).status).toBe(403);
+  });
+
+  it('answers 409 and changes nothing when ALLOWED_ORIGINS lists the site', async () => {
+    const env = keyEnv(); // ALLOWED_ORIGINS lists https://kiiru.fi
+    const cookie = await signIn(env);
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://www.kiiru.fi']));
+    await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE', headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname: 'kiiru.fi' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(409);
+    expect(JSON.parse((await env.SITE_CONFIG.get('site_settings:kiiru.fi'))!)).toEqual({ article_prefix: '/a/' });
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://www.kiiru.fi']);
+  });
+
+  it('refuses a label instead of dropping it, and answers 400 to a null body', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const post = (body: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST', headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body,
+    }), env, {} as ExecutionContext);
+    expect((await post(JSON.stringify({ hostname: 'labelled.com', label: 'My site' }))).status).toBe(400);
+    expect(await env.SITE_CONFIG.get('allowed_origins')).toBeNull();
+    expect((await post('null')).status).toBe(400);
+  });
+
+  it('an API-key cookie is refused everywhere once OIDC is configured', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const oidcEnv = { ...env, OIDC_ISSUER: 'https://id.example.com', OIDC_CLIENT_ID: 'flarelytics' };
+    const json = { 'Content-Type': 'application/json' };
+    const requests: Array<[string, string, string, string?]> = [
+      ['GET /query', 'GET', '/query?q=top-pages&site=example.com'],
+      ['GET /admin/sites', 'GET', '/admin/sites'],
+      ['POST /admin/sites', 'POST', '/admin/sites', JSON.stringify({ hostname: 'new.com' })],
+      ['DELETE /admin/sites', 'DELETE', '/admin/sites', JSON.stringify({ hostname: 'example.com' })],
+      ['PATCH /admin/sites', 'PATCH', '/admin/sites', JSON.stringify({ site: 'example.com', article_prefix: '/a/' })],
+      ['POST /admin/sites/verify', 'POST', '/admin/sites/verify', JSON.stringify({ hostname: 'example.com' })],
+      ['GET /api/auth/me', 'GET', '/api/auth/me'],
+    ];
+    for (const [label, method, path, body] of requests) {
+      const res = await worker.fetch(new Request(`https://worker.test${path}`, {
+        method, headers: { Cookie: cookie, Origin: ORIGIN, ...(body ? json : {}) }, body,
+      }), oidcEnv, {} as ExecutionContext);
+      expect(res.status, label).toBe(401);
+    }
+  });
+
+  it('rotating QUERY_API_KEY ends an existing session', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const rotated = { ...env, QUERY_API_KEY: 'rotated-key' };
+    const res = await worker.fetch(
+      new Request('https://worker.test/query?q=top-pages&site=example.com', { headers: { Cookie: cookie } }),
+      rotated, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(401);
+  });
+});
+
 // ── Timing-safe X-API-Key comparisons ─────────────────────────────────────────
 // makeEnv()'s QUERY_API_KEY is 'test-key' (8 chars). 'test-kex' is the same
 // length, differing only in the last byte — a key that would defeat a naive
 // early-exit === comparison's timing signal but must still be rejected.
+describe('X-API-Key DELETE /admin/sites and site settings', () => {
+  const del = (env: ReturnType<typeof makeEnv>, origin: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+    method: 'DELETE', headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' }, body: JSON.stringify({ origin }),
+  }), env, {} as ExecutionContext);
+
+  it('keeps the settings of an org-owned site, and when nothing was removed', async () => {
+    const env = makeEnv({ ALLOWED_ORIGINS: 'https://example.com' });
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://owned.com']));
+    await env.SITE_CONFIG.put('site_owner:owned.com', 'org-a');
+    await env.SITE_CONFIG.put('site_settings:owned.com', JSON.stringify({ article_prefix: '/a/' }));
+    await env.SITE_CONFIG.put('site_settings:never-listed.com', JSON.stringify({ article_prefix: '/b/' }));
+
+    expect((await del(env, 'https://owned.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:owned.com')).not.toBeNull();
+    expect((await del(env, 'https://never-listed.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:never-listed.com')).not.toBeNull();
+  });
+
+  it('clears a site\'s settings when its last allowlisted origin is removed', async () => {
+    const env = makeEnv({ ALLOWED_ORIGINS: 'https://example.com' });
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://gone.com', 'https://www.gone.com']));
+    await env.SITE_CONFIG.put('site_settings:gone.com', JSON.stringify({ article_prefix: '/a/' }));
+    const del = (origin: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE', headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' }, body: JSON.stringify({ origin }),
+    }), env, {} as ExecutionContext);
+
+    expect((await del('https://gone.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:gone.com')).not.toBeNull(); // www.gone.com still tracked
+    expect((await del('https://www.gone.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:gone.com')).toBeNull();
+  });
+});
+
 describe('X-API-Key comparisons are timing-safe (equal-length, last-byte-different key rejected)', () => {
   const WRONG_KEY_SAME_LENGTH = 'test-kex';
 

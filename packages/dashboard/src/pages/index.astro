@@ -4,7 +4,8 @@ import Logo from '../components/Logo.astro';
 
 // API base for the analytics worker. Defaults to the production worker domain;
 // override at build time with PUBLIC_API_BASE (e.g. http://localhost:8787 for
-// local dev). A `?worker=` query param can also override at runtime.
+// local dev). A `?worker=` query param overrides it at runtime only in dev
+// builds, or for a loopback worker (see resolveWorkerOrigin).
 const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev';
 ---
 
@@ -16,10 +17,18 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   <div id="auth-gate" class="gate">
     <span class="gate-mark"><Logo size={40} /></span>
     <h1 class="gate-title">flarelytics</h1>
-    <p class="gate-text">Sign in to view your analytics.</p>
-    <button id="login-btn" type="button" class="btn btn--dark btn--block">Sign in</button>
-    <p id="auth-error" class="gate-note text-error" hidden></p>
-    <p id="auth-empty" class="gate-note" hidden>Your account does not belong to an organization yet. Ask an admin to invite you.</p>
+    <p id="gate-text" class="gate-text">Sign in to view your analytics.</p>
+    <!-- One of these is shown, depending on what GET /api/auth/methods reports -->
+    <button id="login-btn" type="button" class="btn btn--dark btn--block" hidden>Sign in</button>
+    <form id="key-form" class="key-form" hidden>
+      <label class="mono-label" for="key-input">API key</label>
+      <input id="key-input" name="key" type="password" class="input" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="auth-error" />
+      <button id="key-submit" type="submit" class="btn btn--dark btn--block">Sign in</button>
+    </form>
+    <p id="auth-key-elsewhere" class="gate-note" hidden>API-key sign-in only works against this dashboard's own worker. Remove the worker parameter from the address, or open the dashboard deployed with your worker.</p>
+    <p id="auth-none" class="gate-note" hidden>This worker has no sign-in method configured. Set QUERY_API_KEY (or the OIDC_* variables for SSO) on the worker and reload.</p>
+    <p id="auth-error" class="gate-note text-error" role="alert" hidden></p>
+    <p id="auth-empty" class="gate-note" hidden></p>
   </div>
 
   <!-- Dashboard -->
@@ -89,8 +98,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         <form id="add-site-form" class="form-row" novalidate>
           <label class="sr-only" for="new-origin">Site hostname</label>
           <input id="new-origin" type="text" class="input" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com" />
-          <label class="sr-only" for="new-label">Label (optional)</label>
-          <input id="new-label" type="text" class="input" autocomplete="off" placeholder="label (optional)" />
+          <label class="sr-only" for="new-label" data-site-label>Label (optional)</label>
+          <input id="new-label" type="text" class="input" autocomplete="off" placeholder="label (optional)" data-site-label />
           <button type="submit" class="btn btn--dark">Add site</button>
         </form>
         <p id="sites-error" class="form-status" role="status" hidden></p>
@@ -197,7 +206,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
       </div>
     </div>
 
-    <!-- Top Articles (hidden if no /a/ paths) -->
+    <!-- Top Articles: only for sites with an article_prefix (set in the Sites panel) -->
     <div id="section-top-stories" class="section" hidden>
       <div class="section-head">
         <h2 class="section-title">Top Articles</h2>
@@ -502,6 +511,9 @@ import { createLoadGuard } from '../lib/load-guard';
 import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
 import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
+import { signInView, keyLoginErrorMessage, canUseKeySignIn, meAuthFailureMessage } from '../lib/sign-in';
+import { topArticlesQueryParams, parseArticlePrefixInput, ARTICLE_PREFIX_FORMAT_HINT } from '../lib/articles';
+import { addSiteBody, siteLabelsSupported } from '../lib/sites';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
 // of this module's top-level code runs, so there is no race between the
@@ -509,8 +521,12 @@ import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
 
 function $(id) { return document.getElementById(id); }
 
-// Single analytics worker. `?worker=` overrides for local dev / self-hosting.
-var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '');
+// Single analytics worker: the build-time one, or a `?worker=` override that
+// resolveWorkerOrigin allows (any origin in dev builds, loopback otherwise).
+var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '', import.meta.env.DEV);
+// The API key is only ever sent to the worker this build points at, never to
+// a `?worker=` override (see canUseKeySignIn).
+var KEY_SIGN_IN_ALLOWED = canUseKeySignIn(WORKER, resolveWorkerOrigin(null, window.FLARELYTICS_API_BASE || '', false));
 var initialUrlState = parseUrlState(location.search);
 var site = '';
 var period = initialUrlState.period || '7d';
@@ -660,8 +676,8 @@ document.addEventListener('keydown', function(e) {
 
 // ---- Session -----------------------------------------------------------------
 // Derived from /api/auth/me. No secrets stored in the browser.
-// { sites: [{site,label}], current, orgs: [{id,name,role}], active_org, role }
-var session = { sites: [], current: 0, orgs: [], active_org: null, role: null };
+// { kind: 'sso'|'api_key', sites: [{site,label,articlePrefix}], current, orgs: [{id,name,role}], active_org, role }
+var session = { kind: null, sites: [], current: 0, orgs: [], active_org: null, role: null };
 
 var authGate = $('auth-gate');
 var dashboard = $('dashboard');
@@ -676,8 +692,15 @@ var orgSwitcherItems = $('org-switcher-items');
 var siteDisclosure = createDisclosure($('site-switcher-btn'), $('site-switcher-menu'), $('site-switcher'));
 var orgDisclosure = createDisclosure($('org-switcher-btn'), $('org-switcher-menu'), orgSwitcher);
 
+// Org owners/admins manage their org's sites. An API-key session (self-hosted,
+// no OIDC) manages the worker's whole site allowlist.
 function canManageSites() {
-  return session.role === 'owner' || session.role === 'admin';
+  return session.kind === 'api_key' || session.role === 'owner' || session.role === 'admin';
+}
+
+function currentArticlePrefix() {
+  var cur = session.sites[session.current];
+  return cur ? cur.articlePrefix : null;
 }
 
 function applySession() {
@@ -762,29 +785,31 @@ function switchOrg(orgId) {
 
 // ---- Auth bootstrap --------------------------------------------------------
 // Loads the current user from the worker. `preferSite` optionally selects a
-// site by hostname after reload (e.g. the one just added).
-function bootstrap(preferSite) {
+// site by hostname after reload (e.g. the one just added). `justSignedIn` is
+// set right after a successful key sign-in.
+function bootstrap(preferSite, justSignedIn) {
   if (!WORKER) { showLogin('No analytics worker configured.'); return; }
   apiJson('/api/auth/me')
     .then(function(me) {
+      session.kind = me.kind || 'sso';
       session.orgs = me.orgs || [];
       session.active_org = me.active_org || null;
       session.role = me.role || null;
-      session.sites = (me.sites || []).map(function(s) { return { site: s.hostname, label: s.label || s.hostname }; });
+      session.sites = (me.sites || []).map(function(s) {
+        return { site: s.hostname, label: s.label || s.hostname, articlePrefix: s.article_prefix || null };
+      });
 
       renderOrgSwitcher();
 
       if (!session.sites.length) {
-        if (!session.active_org) {
+        if (session.kind !== 'api_key' && !session.active_org) {
           // Signed in, but not a member of any organization.
-          authGate.hidden = false;
-          dashboard.hidden = true;
-          $('login-btn').hidden = true;
-          authEmpty.hidden = false;
+          showGateNote('Your account does not belong to an organization yet. Ask an admin to invite you.');
           return;
         }
-        // The organization owns no sites yet (or its last one was removed):
-        // keep the header (org switcher, sign out) and offer the add flow.
+        // The organization (or, for an API-key session, the worker's
+        // allowlist) has no sites yet, or its last one was removed: keep the
+        // header (org switcher, sign out) and offer the add flow.
         authGate.hidden = true;
         dashboard.hidden = false;
         setEmptyMode(true);
@@ -807,7 +832,7 @@ function bootstrap(preferSite) {
       loadAll();
     })
     .catch(function(err) {
-      if (err instanceof AuthError) { showLogin(); return; }
+      if (err instanceof AuthError) { showLogin(meAuthFailureMessage(!!justSignedIn, err.status)); return; }
       showLogin('Could not reach the analytics worker.');
     });
 }
@@ -823,6 +848,9 @@ function setEmptyMode(on) {
   document.querySelectorAll('.needs-site').forEach(function(el) { el.hidden = on; });
   $('sites-close').hidden = on;
   $('sites-intro').hidden = !on;
+  $('sites-intro').textContent = session.kind === 'api_key'
+    ? 'This worker tracks no sites yet. Add the first one to start seeing analytics: enter its hostname and add the tracking script to the site.'
+    : 'Your organization has no sites yet. Add the first one to start seeing analytics: enter its hostname, add the DNS record shown, then verify.';
   $('first-site-member').hidden = !(on && !canManageSites());
   if (on) {
     stopLive();
@@ -851,17 +879,93 @@ function handleAuthError(err) {
   }
 }
 
+// ---- Sign-in ---------------------------------------------------------------
+// The worker offers SSO or, on self-hosted installs without OIDC, an API-key
+// form. The key goes only into the key-login request body; the browser keeps
+// the HttpOnly session cookie the worker sets, never the key.
+var keyForm = $('key-form');
+var keyInput = $('key-input');
+var keySubmit = $('key-submit');
+var loginMethods = null;
+
+function loadLoginMethods() {
+  if (loginMethods) return Promise.resolve(loginMethods);
+  return fetch(WORKER + '/api/auth/methods', { credentials: 'include' })
+    .then(function(r) { return r.ok ? r.json() : null; })
+    .catch(function() { return null; })
+    .then(function(m) { if (m) loginMethods = m; return m; });
+}
+
+// view: 'sso' | 'api_key' | 'api_key_unavailable' | 'none', or null to hide
+// every sign-in control.
+function renderSignIn(view) {
+  $('login-btn').hidden = view !== 'sso';
+  keyForm.hidden = view !== 'api_key';
+  $('auth-key-elsewhere').hidden = view !== 'api_key_unavailable';
+  $('auth-none').hidden = view !== 'none';
+  $('gate-text').textContent = view === 'api_key'
+    ? 'Sign in with the worker\'s API key (QUERY_API_KEY).'
+    : 'Sign in to view your analytics.';
+  if (view === 'api_key') keyInput.focus();
+}
+
+function setAuthError(msg) {
+  if (msg) { authError.textContent = msg; authError.hidden = false; }
+  else { authError.hidden = true; authError.textContent = ''; }
+}
+
+// Signed in, but there is nothing to show: explain why, without sign-in controls.
+function showGateNote(text) {
+  authGate.hidden = false;
+  dashboard.hidden = true;
+  renderSignIn(null);
+  setAuthError('');
+  authEmpty.textContent = text;
+  authEmpty.hidden = false;
+}
+
 function showLogin(msg) {
   dashboard.hidden = true;
   authGate.hidden = false;
-  $('login-btn').hidden = false;
   authEmpty.hidden = true;
-  if (msg) { authError.textContent = msg; authError.hidden = false; }
-  else { authError.hidden = true; }
+  setAuthError(msg);
+  if (!WORKER) { renderSignIn(null); return; }
+  loadLoginMethods().then(function(m) { renderSignIn(signInView(m, KEY_SIGN_IN_ALLOWED)); });
 }
 
 $('login-btn').addEventListener('click', function() {
   location.href = WORKER + '/api/auth/login?return_to=' + encodeURIComponent('/' + location.search);
+});
+
+keyForm.addEventListener('submit', function(e) {
+  e.preventDefault();
+  if (!KEY_SIGN_IN_ALLOWED) return; // never send the key to an overridden worker
+  var key = keyInput.value;
+  if (!key) { setAuthError('Enter the API key.'); keyInput.focus(); return; }
+  keySubmit.disabled = true;
+  setAuthError('');
+  fetch(WORKER + '/api/auth/key-login', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: key }),
+  })
+    .then(function(r) { return r.json().catch(function() { return null; }).then(function(b) { return { status: r.status, body: b }; }); })
+    .then(function(res) {
+      keySubmit.disabled = false;
+      if (res.status === 200) {
+        keyInput.value = '';
+        bootstrap(undefined, true);
+        return;
+      }
+      setAuthError(keyLoginErrorMessage(res.status, res.body));
+      keyInput.select();
+      keyInput.focus();
+    })
+    .catch(function() {
+      keySubmit.disabled = false;
+      setAuthError('Could not reach the analytics worker.');
+    });
 });
 
 $('logout-btn').addEventListener('click', function() {
@@ -1154,19 +1258,39 @@ function fillTopPages(pagesData, eventsData, page) {
   renderPagination('table-pages', page, allPageRows.length);
 }
 
+// Top Articles for the site's article prefix. Without a prefix the panel is
+// hidden and nothing is queried.
+function queryTopStories(tally) {
+  var params = topArticlesQueryParams(currentArticlePrefix());
+  if (!params) return Promise.resolve(null);
+  return guardedFetch(buildQueryUrl(WORKER, 'top-pages-stories', { period: period, site: site, filters: activeFilters, extra: params }), tally);
+}
+
 function fillTopStories(storiesData) {
   var section = $('section-top-stories');
-  var storyRows = rows(storiesData);
-  if (!storyRows.length) {
+  var prefix = currentArticlePrefix();
+  var tbody = document.querySelector('#table-stories tbody');
+  if (!topArticlesQueryParams(prefix)) {
     section.hidden = true;
     clearExport('table-stories');
     return;
   }
   section.hidden = false;
+  if (storiesData == null) {
+    tbody.innerHTML = emptyRow(4, 'Could not load');
+    clearExport('table-stories');
+    return;
+  }
+  var storyRows = rows(storiesData);
+  if (!storyRows.length) {
+    tbody.innerHTML = emptyRow(4, 'No pages under ' + prefix + ' in this period.');
+    clearExport('table-stories');
+    return;
+  }
   var top = storyRows.slice(0, 10);
   registerExport('table-stories', top, [{ key: 'path', label: 'Article' }, { key: 'views', label: 'Views' }, { key: 'visitors', label: 'Visitors' }]);
   var maxViews = Math.max.apply(null, top.map(function(r) { return parseFloat(r.views) || 0; })) || 1;
-  document.querySelector('#table-stories tbody').innerHTML = top.map(function(row) {
+  tbody.innerHTML = top.map(function(row) {
     return renderTopStoryRowHtml(row, Math.round(((parseFloat(row.views) || 0) / maxViews) * 100));
   }).join('');
 }
@@ -1259,7 +1383,7 @@ $('funnel-event-select').addEventListener('change', function() {
 });
 
 // ---- Main load -------------------------------------------------------------
-var MAIN_QUERIES = ['daily-views', 'daily-unique-visitors', 'top-pages-visitors', 'referrers', 'countries', 'custom-events', 'outbound-links', 'utm-campaigns', 'conversion-funnel', 'page-timing', 'devices', 'browsers', 'operating-systems', 'top-pages-stories', 'total-sessions', 'bot-hits', 'bot-hits-total', 'bot-pages', 'bot-daily', 'bot-countries', 'revenue-by-event'];
+var MAIN_QUERIES = ['daily-views', 'daily-unique-visitors', 'top-pages-visitors', 'referrers', 'countries', 'custom-events', 'outbound-links', 'utm-campaigns', 'conversion-funnel', 'page-timing', 'devices', 'browsers', 'operating-systems', 'total-sessions', 'bot-hits', 'bot-hits-total', 'bot-pages', 'bot-daily', 'bot-countries', 'revenue-by-event'];
 
 function setKpi(name, text) {
   document.querySelector('[data-kpi="' + name + '"] .kpi-value').textContent = text;
@@ -1280,7 +1404,9 @@ function loadAll() {
 
   var mainPromise = Promise.all(MAIN_QUERIES.map(function(q) {
     return query(q, tally).then(function(d) { return { q: q, d: d }; });
-  }));
+  }).concat([
+    queryTopStories(tally).then(function(d) { return { q: 'top-pages-stories', d: d }; }),
+  ]));
 
   var comparePromise = Promise.all(['daily-views', 'daily-unique-visitors'].map(function(q) {
     return queryCompare(q, tally).then(function(d) { return { q: q, d: d }; });
@@ -1721,35 +1847,88 @@ function authMessage(err) {
     : 'Your session has expired. Sign in again.';
 }
 
-// Server returns [{hostname,label}].
+// Server returns [{hostname,label,article_prefix?}].
 function renderSitesList() {
   var canManage = canManageSites();
   addSiteForm.hidden = !canManage;
+  addSiteForm.querySelectorAll('[data-site-label]').forEach(function(el) { el.hidden = !siteLabelsSupported(session.kind); });
   if (!sitesCache.length) {
     sitesList.innerHTML = '<div class="mono-note site-empty">No sites registered.' + (canManage ? ' Add one below.' : '') + '</div>';
     return;
   }
-  sitesList.innerHTML = sitesCache.map(function(s) {
+  sitesList.innerHTML = sitesCache.map(function(s, i) {
     var host = s.hostname || s;
     var lbl = s.label || host;
     var confirming = pendingRemove === host;
-    var html = '<div class="site-line"><span class="site-line-name">' + esc(lbl) +
+    var html = '<div class="site-entry"><div class="site-line"><span class="site-line-name">' + esc(lbl) +
       (lbl !== host ? ' <span class="text-muted">' + esc(host) + '</span>' : '') + '</span>';
     if (canManage && !confirming) {
       html += '<button type="button" class="btn btn--sm btn--danger" data-remove="' + esc(host) + '" aria-label="Remove ' + esc(host) + '">REMOVE</button>';
     }
     html += '</div>';
+    html += renderPrefixSetting(host, s.article_prefix || '', canManage, 'site-prefix-' + i);
     if (confirming) {
       html += '<div class="site-confirm" role="alert">' +
-        '<p>Remove ' + esc(host) + '? Tracking for this site stops, and the hostname becomes claimable by other organizations.</p>' +
+        '<p>Remove ' + esc(host) + '? Tracking for this site stops' + (session.kind === 'api_key' ? '.' : ', and the hostname becomes claimable by other organizations.') + '</p>' +
         '<div class="form-row">' +
         '<button type="button" class="btn btn--danger" data-remove-confirm="' + esc(host) + '">REMOVE SITE</button>' +
         '<button type="button" class="btn" data-remove-cancel="' + esc(host) + '">CANCEL</button>' +
         '</div></div>';
     }
-    return html;
+    return html + '</div>';
   }).join('');
 }
+
+// The article prefix decides whether the site gets a Top Articles panel.
+// `id` is unique per row (index-based): hostnames like a.b.com and a-b.com
+// would collide once reduced to id-safe characters.
+function renderPrefixSetting(host, prefix, editable, id) {
+  if (!editable) {
+    return prefix ? '<div class="site-setting mono-note">Article prefix: ' + esc(prefix) + '</div>' : '';
+  }
+  return '<form class="site-setting form-row" data-prefix-form="' + esc(host) + '" novalidate>' +
+    '<label class="mono-label site-setting-label" for="' + id + '">Article prefix</label>' +
+    '<input id="' + id + '" type="text" class="input input--sm" value="' + esc(prefix) + '" placeholder="/blog/" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="sites-error" />' +
+    '<button type="submit" class="btn btn--sm" aria-label="Save article prefix for ' + esc(host) + '">SAVE</button>' +
+    '</form>';
+}
+
+function saveArticlePrefix(host, input) {
+  var parsed = parseArticlePrefixInput(input.value);
+  if (!parsed.ok) {
+    setStatus(sitesError, 'error', ARTICLE_PREFIX_FORMAT_HINT);
+    input.focus();
+    return;
+  }
+  setStatus(sitesError, 'info', 'Saving…');
+  fetchJson(WORKER + '/admin/sites', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site: host, article_prefix: parsed.value }),
+  })
+    .then(function(res) {
+      var prefix = res.article_prefix || null;
+      sitesCache.forEach(function(s) { if (s.hostname === host) s.article_prefix = prefix || undefined; });
+      session.sites.forEach(function(s) { if (s.site === host) s.articlePrefix = prefix; });
+      renderSitesList();
+      setStatus(sitesError, 'info', prefix
+        ? 'Top Articles for ' + host + ' now lists pages under ' + prefix + '.'
+        : 'Article prefix cleared; ' + host + ' no longer shows Top Articles.');
+      if (host === site && !emptyMode) loadAll();
+    })
+    .catch(function(err) {
+      if (err instanceof AuthError && err.status === 401) { showLogin(authMessage(err)); return; }
+      if (err instanceof AuthError) { setStatus(sitesError, 'error', authMessage(err)); return; }
+      setStatus(sitesError, 'error', 'Could not save the article prefix for ' + host + '. Check the format and try again.');
+    });
+}
+
+sitesList.addEventListener('submit', function(e) {
+  var form = e.target.closest('[data-prefix-form]');
+  if (!form) return;
+  e.preventDefault();
+  saveArticlePrefix(form.dataset.prefixForm, form.querySelector('input'));
+});
 
 function removeSite(host) {
   setStatus(sitesError, 'info', 'Removing ' + host + '…');
@@ -1769,6 +1948,14 @@ function removeSite(host) {
       if (err instanceof AuthError) {
         setStatus(sitesError, 'error', authMessage(err));
         renderSitesList();
+        return;
+      }
+      if (err.status === 409) {
+        // API-key session: removed from the runtime list, but wrangler.toml still lists it.
+        pendingRemove = null;
+        setStatus(sitesError, 'error', host + ' is still listed in ALLOWED_ORIGINS in wrangler.toml, so tracking continues. Remove it there and redeploy the worker.');
+        bootstrap();
+        loadSitesKeepingStatus();
         return;
       }
       // The request may have reached the worker even though the answer did
@@ -1837,7 +2024,7 @@ function claimSite(hostname, label, statusEl, onDone) {
   fetch(WORKER + '/admin/sites', {
     method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ hostname: hostname, label: label || hostname }),
+    body: JSON.stringify(addSiteBody(session.kind, hostname, label)),
   })
     .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) { return { status: r.status, body: d }; }); })
     .then(function(res) {
@@ -1864,7 +2051,7 @@ function renderVerify(v, hostname, label, statusEl, onDone) {
     fetch(WORKER + '/admin/sites/verify', {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hostname: hostname, label: label || hostname }),
+      body: JSON.stringify(addSiteBody(session.kind, hostname, label)),
     })
       .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) { return { status: r.status, body: d }; }); })
       .then(function(res) {

@@ -260,7 +260,7 @@ describe('QUERY_TEMPLATES SQL parity with the main worker', () => {
       const t = TEMPLATE_QUERY_TEMPLATES[name];
       const w = WORKER_QUERY_TEMPLATES[name];
       if (!w) return false;
-      const args = ['ds', "'7' DAY", 'example.com', 'signup,phone_click', '/p'] as const;
+      const args = ['ds', "'7' DAY", 'example.com', 'signup,phone_click', '/p', '/a/'] as const;
       return t.sql(...args) !== w.sql(...args) || JSON.stringify(t.unsupportedFilters ?? []) !== JSON.stringify(w.unsupportedFilters ?? []);
     });
     expect(drift, `template SQL differs from the worker for: ${drift.join(', ')}`).toEqual([]);

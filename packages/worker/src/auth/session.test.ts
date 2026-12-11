@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   createSessionCookie, readSession, clearSessionCookieHeader,
-  buildOrgList, personalOrg, SESSION_COOKIE_NAME,
+  buildOrgList, personalOrg, SESSION_COOKIE_NAME, apiKeyFingerprint,
 } from './session';
 
 const SECRET = 'test-session-secret-at-least-32-chars-long';
@@ -111,5 +111,28 @@ describe('clearSessionCookieHeader', () => {
   it('expires the cookie (Max-Age=0)', () => {
     expect(clearSessionCookieHeader('flarelytics.dev')).toContain('Max-Age=0');
     expect(clearSessionCookieHeader('flarelytics.dev')).toContain('Domain=flarelytics.dev');
+  });
+});
+
+describe('API-key sessions', () => {
+  const KEY = 'self-hosted-query-api-key';
+
+  async function apiKeyCookie() {
+    const { cookieHeader } = await createSessionCookie({
+      email: '', sub: null, secret: SECRET, kind: 'api_key', key_fp: await apiKeyFingerprint(SECRET, KEY),
+    });
+    return reqWithCookie(cookieHeader);
+  }
+
+  it('is valid while OIDC is unconfigured and the key is unchanged', async () => {
+    expect((await readSession(await apiKeyCookie(), SECRET, { queryApiKey: KEY, oidcConfigured: false }))?.kind).toBe('api_key');
+  });
+
+  it('stops being honoured once OIDC is configured', async () => {
+    expect(await readSession(await apiKeyCookie(), SECRET, { queryApiKey: KEY, oidcConfigured: true })).toBeNull();
+  });
+
+  it('is rejected by a reader that does not pass the API-key check (fail closed)', async () => {
+    expect(await readSession(await apiKeyCookie(), SECRET)).toBeNull();
   });
 });

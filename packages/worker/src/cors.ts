@@ -11,7 +11,7 @@ import { dashboardOrigins } from './auth/routes';
 
 export function corsHeaders(origin: string | null, allowedOrigins: string[], allowAny = false): Record<string, string> {
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS, DELETE',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS, PATCH, DELETE',
     'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
     'Access-Control-Max-Age': '86400',
   };
@@ -33,7 +33,7 @@ export function corsHeaders(origin: string | null, allowedOrigins: string[], all
 export function dataCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin') || '';
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',

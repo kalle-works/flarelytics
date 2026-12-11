@@ -36,7 +36,7 @@ export async function storeRefreshToken(env: RefreshEnv, sid: string, refreshTok
   try {
     await env.SITE_CONFIG.put(REFRESH_KV_PREFIX + sid, refreshToken, { expirationTtl: Math.max(60, ttl) });
   } catch (e) {
-    console.warn('[session-refresh] KV put epäonnistui:', (e as Error).message);
+    console.warn('[session-refresh] KV put failed:', (e as Error).message);
   }
 }
 
@@ -61,6 +61,9 @@ export async function maybeRefreshSession(
   _request: Request, env: RefreshEnv, session: SessionPayload | null,
 ): Promise<{ session: SessionPayload | null; cookieHeader: string | null }> {
   if (!session) return { session, cookieHeader: null };
+  // API-key sessions have no OIDC identity or refresh token: there is nothing
+  // to refresh, and a provider round-trip must never rewrite their claims.
+  if (session.kind === 'api_key') return { session, cookieHeader: null };
 
   const now = Math.floor(Date.now() / 1000);
   const lastRefresh = session.orgs_refreshed_at || session.iat || 0;
@@ -88,10 +91,10 @@ export async function maybeRefreshSession(
     // The userinfo sub must match the session — never let another subject's
     // orgs land in this session due to an IdP bug or token mix-up.
     if (userinfo.sub && userinfo.sub !== session.sub) {
-      throw new Error('userinfo sub ei täsmää sessioon');
+      throw new Error('userinfo sub does not match the session');
     }
   } catch (e) {
-    console.warn('[session-refresh] refresh epäonnistui:', (e as Error).message);
+    console.warn('[session-refresh] refresh failed:', (e as Error).message);
     try { await env.SITE_CONFIG.delete(lockKey); } catch { /* best-effort */ }
     return { session, cookieHeader: null };
   }

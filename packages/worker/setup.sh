@@ -133,6 +133,11 @@ QUERY_API_KEY=$(openssl rand -hex 16)
 echo "$QUERY_API_KEY" | npx wrangler secret put QUERY_API_KEY
 echo "  QUERY_API_KEY set."
 
+# Signs the dashboard session cookie issued when you sign in with the API key.
+print_step "Generating SESSION_SECRET..."
+openssl rand -hex 32 | npx wrangler secret put SESSION_SECRET
+echo "  SESSION_SECRET set."
+
 # -------------------------------------------------------
 # 6. Set CF_API_TOKEN
 # -------------------------------------------------------
@@ -205,9 +210,8 @@ echo "    data-endpoint=\"https://${WORKER_SUBDOMAIN}.workers.dev\""
 echo "    src=\"https://${WORKER_SUBDOMAIN}.workers.dev/tracker.js\""
 echo "  ></script>"
 echo ""
-echo "  Then open the dashboard at https://flarelytics-dashboard.pages.dev"
-echo "  and enter:"
-echo "    Worker URL:  https://${WORKER_SUBDOMAIN}.workers.dev"
+echo "  Then deploy the dashboard (packages/dashboard, built with"
+echo "  PUBLIC_API_BASE=https://${WORKER_SUBDOMAIN}.workers.dev), set DASHBOARD_URL"
+echo "  in wrangler.toml to its URL, redeploy the worker, and sign in with:"
 echo "    API Key:     $QUERY_API_KEY"
-echo "    Site:        your-site-hostname.com"
 echo ""

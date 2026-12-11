@@ -35,11 +35,14 @@ packages/
 | GET | `/tracker.js` | None | Serve auto-configured tracking script |
 | GET | `/health` | None | Health check |
 | GET | `/config` | None | Available queries and event types |
-| GET/POST/DELETE | `/admin/sites` | Session (owner/admin, org-scoped) OR X-API-Key (legacy global) | List / claim / remove the org's sites |
+| GET/POST/DELETE | `/admin/sites` | Session (owner/admin, org-scoped; API-key session edits the global allowlist) OR X-API-Key (legacy global) | List / claim / remove the org's sites |
+| PATCH | `/admin/sites` | Session (owner/admin of the owning org, superadmin, API-key session) + same-origin, OR X-API-Key | Set or clear a site's `article_prefix`: `{ site, article_prefix }` |
 | POST | `/admin/sites/verify` | Session (owner/admin) + same-origin | Verify a pending site claim via DNS TXT |
 | GET | `/api/auth/login` | None → redirects to OIDC | Start SSO login (PKCE) |
 | GET | `/api/auth/oidc/callback` | OIDC flow cookie | Finish login, set session cookie |
-| GET | `/api/auth/me` | Session cookie | Current user: orgs, active_org, role, sites |
+| GET | `/api/auth/methods` | None | Sign-in methods this deployment offers: `{ oidc, apiKey }` |
+| POST | `/api/auth/key-login` | Same-origin + `{ "key": QUERY_API_KEY }` | API-key sign-in, only when OIDC is not configured (404 otherwise) |
+| GET | `/api/auth/me` | Session cookie | Current user: kind, orgs, active_org, role, sites |
 | POST | `/api/auth/switch-org` | Session cookie + same-origin | Change active organization |
 | GET | `/api/auth/logout` | Session cookie | Clear session + OIDC end-session |
 
@@ -133,7 +136,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 43 queries available via `GET /query?q=<name>&period=<period>&site=<hostname>`:
 
-**Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories`, `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
+**Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories` (?prefix=, else the site's stored `article_prefix`), `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
 
 **Revenue:** `revenue-by-event`, `revenue-over-time` (only populated when `value` field is sent in track calls)
 
@@ -224,7 +227,8 @@ Modeled on helpparibotti's multi-org auth.
   someone else. KV layout (all via `auth/sites-store.ts`): `org:<orgId>:sites`
   (verified site list), `site_owner:<bare host>` (global exclusive owner,
   blocks cross-tenant claims with 409), `site_claim:<orgId>:<bare host>`
-  (pending token). Only bare keys and bare list entries grant anything. `www.`
+  (pending token), `site_settings:<bare host>` (`{ article_prefix }`, cleared
+  when the owner removes the site). Only bare keys and bare list entries grant anything. `www.`
   keys written by older releases are inert. This is the authz layer above AE:
   `blob10` is unchanged and `org_id` is never written to Analytics Engine.
 - **Authorization:** `/query` normalizes `?site=` once to the bare host and
@@ -235,13 +239,50 @@ Modeled on helpparibotti's multi-org auth.
   owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
   IDOR-checked against the signed session's org list.
 - **Roles:** `owner`/`admin` manage sites; `member` is read-only.
+- **Article prefix:** `top-pages-stories` takes `?prefix=` (e.g. `/a/`;
+  `^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/$`, max 64); without it the site's
+  stored `article_prefix` applies (any auth, X-API-Key scripts included), and
+  with neither it answers 400. It matches with `startsWith(blob1, …)`, so `_`
+  is literal. Each site may store one via
+  `PATCH /admin/sites`; `/api/auth/me` and `GET /admin/sites` return it as
+  `article_prefix`, and the dashboard shows Top Articles only when it is set.
+- **API-key sessions (self-hosted, no OIDC):** without `OIDC_ISSUER`/`OIDC_CLIENT_ID`
+  the dashboard shows an API-key form instead of the SSO button.
+  `POST /api/auth/key-login` checks the key against `QUERY_API_KEY` and issues
+  the same signed cookie with `kind: 'api_key'` and `key_fp` (first 16 hex of
+  HMAC(SESSION_SECRET, key)). Such a session has X-API-Key power: every
+  allowlisted site in `/api/auth/me` (loopback dev origins such as
+  `http://localhost:4321` are not sites and are left out), any site on
+  `/query`, and `POST /admin/sites { hostname }` adds the site's
+  `https://<host>` and `https://www.<host>` origins to the global allowlist
+  (no DNS claim, no label; same-origin guard). `DELETE` removes every KV
+  origin of the site (any scheme, port or `www.`) and its settings, or answers
+  409 and changes nothing while `ALLOWED_ORIGINS` lists it. It ends when
+  `QUERY_API_KEY` is rotated or OIDC gets configured, and is never refreshed
+  against OIDC. Key sign-in needs `SESSION_SECRET` and `DASHBOARD_URL` (503
+  with a hint otherwise), takes bodies up to 4 KB and keys up to 512
+  characters, and logs failed attempts without the key. The dashboard only
+  offers the key form for the worker it was built for, never for a
+  `?worker=` override.
+- **`?worker=` override:** dashboard pages (index, loop, public) use the
+  build-time worker (`PUBLIC_API_BASE`). Production builds accept `?worker=`
+  only for a loopback origin (localhost, 127.0.0.1, [::1], any port); dev
+  builds accept any http(s) origin. Otherwise a link to the hosted dashboard
+  could point its SSO button and queries at another origin.
+- **Site settings lifecycle:** `site_settings:<host>` is cleared when the
+  owning org removes the site, when a new org verifies the hostname, and when
+  the X-API-Key path removes the site's last allowlisted origin.
 - **Back-compat:** `X-API-Key` remains a full-access programmatic key for
   `/query`, `/admin/sites` (legacy global `allowed_origins`), and server-side
-  `/track`. SSO is additive; unset OIDC vars → auth endpoints return 503 and the
-  worker runs on `X-API-Key` only.
+  `/track`. SSO is additive; unset OIDC vars → the SSO endpoints return 503 and
+  the dashboard signs in with the API key instead.
 - **Config:** `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URI`,
   `DASHBOARD_URL`, `COOKIE_DOMAIN`, `ADMIN_EMAILS` in `wrangler.toml`; secrets
   `SESSION_SECRET`, `OIDC_CLIENT_SECRET` via `wrangler secret put`.
+  `DASHBOARD_URL` must be an http(s) URL: it is the only trusted dashboard
+  origin and the only post-login/logout target, with no localhost default
+  (login, callback and key-login answer 503 without it). Local dev sets it in
+  `packages/worker/.dev.vars` (copy `.dev.vars.example`).
 - **Backfill:** existing `allowed_origins` sites belong to no org. Superadmins
   (`ADMIN_EMAILS`) see all sites immediately. At rollout, **seed ownership** for
   each currently-tracked hostname so nobody can first-claim it: set

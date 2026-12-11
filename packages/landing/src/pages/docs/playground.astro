@@ -1,12 +1,13 @@
 ---
 import Docs from '../../layouts/Docs.astro';
-const queryGroups = [
+interface QueryOption { name: string; needsPage?: boolean; needsEventName?: boolean; needsPrefix?: boolean }
+const queryGroups: { label: string; queries: QueryOption[] }[] = [
   {
     label: 'Traffic',
     queries: [
       { name: 'top-pages' },
       { name: 'top-pages-visitors' },
-      { name: 'top-pages-stories' },
+      { name: 'top-pages-stories', needsPrefix: true },
       { name: 'daily-views' },
       { name: 'daily-unique-visitors' },
       { name: 'total-sessions' },
@@ -301,6 +302,7 @@ const toc = [
                   value={q.name}
                   data-needs-page={q.needsPage ? 'true' : 'false'}
                   data-needs-event={q.needsEventName ? 'true' : 'false'}
+                  data-needs-prefix={q.needsPrefix ? 'true' : 'false'}
                 >{q.name}</option>
               ))}
             </optgroup>
@@ -329,6 +331,12 @@ const toc = [
       <div class="field-group">
         <label class="field-label" for="q-page">Page path <span style="color:var(--ink3);font-weight:400;">(optional)</span></label>
         <input id="q-page" class="field-input" type="text" placeholder="/blog/my-post" spellcheck="false" />
+      </div>
+    </div>
+    <div id="opt-prefix-wrap" class="optional-fields builder-row-full">
+      <div class="field-group">
+        <label class="field-label" for="q-prefix">Article prefix <span style="color:var(--ink3);font-weight:400;">(optional if the site has one stored)</span></label>
+        <input id="q-prefix" class="field-input" type="text" placeholder="/blog/" spellcheck="false" />
       </div>
     </div>
     <div id="opt-event-wrap" class="optional-fields builder-row-full">
@@ -400,8 +408,10 @@ const toc = [
     const qSite = byId<HTMLInputElement>('q-site');
     const qPage = byId<HTMLInputElement>('q-page');
     const qEvent = byId<HTMLInputElement>('q-event');
+    const qPrefix = byId<HTMLInputElement>('q-prefix');
     const optPageWrap = byId<HTMLElement>('opt-page-wrap');
     const optEventWrap = byId<HTMLElement>('opt-event-wrap');
+    const optPrefixWrap = byId<HTMLElement>('opt-prefix-wrap');
     const generatedUrl = byId<HTMLElement>('generated-url');
     const btnRun = byId<HTMLButtonElement>('btn-run');
     const stateLoading = byId<HTMLElement>('state-loading');
@@ -436,6 +446,7 @@ const toc = [
       const needsEvent = opt.dataset.needsEvent === 'true';
       optPageWrap.classList.toggle('visible', needsPage);
       optEventWrap.classList.toggle('visible', needsEvent);
+      optPrefixWrap.classList.toggle('visible', opt.dataset.needsPrefix === 'true');
       updateGeneratedUrl();
     }
 
@@ -450,6 +461,8 @@ const toc = [
       const event = qEvent.value.trim();
       if (page && optPageWrap.classList.contains('visible')) url += `&page=${encodeURIComponent(page)}`;
       if (event && optEventWrap.classList.contains('visible')) url += `&event_name=${encodeURIComponent(event)}`;
+      const prefix = qPrefix.value.trim();
+      if (prefix && optPrefixWrap.classList.contains('visible')) url += `&prefix=${encodeURIComponent(prefix)}`;
       return url;
     }
 
@@ -468,6 +481,7 @@ const toc = [
     qSite.addEventListener('input', updateGeneratedUrl);
     qPage.addEventListener('input', updateGeneratedUrl);
     qEvent.addEventListener('input', updateGeneratedUrl);
+    qPrefix.addEventListener('input', updateGeneratedUrl);
     cfgUrl.addEventListener('input', updateGeneratedUrl);
 
     updateOptionalFields();

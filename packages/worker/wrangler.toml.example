@@ -88,7 +88,9 @@ DATASET_NAME = "flarelytics"
 
 # ── Multi-organization SSO (optional) ────────────────────────────────────────
 # Authenticate dashboard users via an OIDC provider and scope each user to the
-# sites their active organization owns. Leave unset to run on X-API-Key only.
+# sites their active organization owns. Leave the OIDC_* vars unset on a
+# single-owner install: the dashboard then signs in with QUERY_API_KEY
+# (needs SESSION_SECRET and DASHBOARD_URL, the dashboard's origin).
 # OIDC_ISSUER = "https://id.palvelureppu.fi"
 # OIDC_CLIENT_ID = "flarelytics"
 # OIDC_REDIRECT_URI = "https://api.yoursite.com/api/auth/oidc/callback"
@@ -108,7 +110,8 @@ DATASET_NAME = "flarelytics"
 #                        Create at: https://dash.cloudflare.com/profile/api-tokens
 #   CF_ACCOUNT_ID      — your Cloudflare account ID
 #                        Find at: https://dash.cloudflare.com → any zone → Overview sidebar
-#   SESSION_SECRET     — random 32+ byte string; signs the session cookie (SSO)
+#   SESSION_SECRET     — random 32+ byte string; signs the dashboard session
+#                        cookie (SSO and API-key sign-in)
 #   OIDC_CLIENT_SECRET — OIDC client secret from your provider (SSO)
 #   VISITOR_SALT       — optional; random string salting the daily visitor
 #                        hash (blob9). Falls back to QUERY_API_KEY when unset,

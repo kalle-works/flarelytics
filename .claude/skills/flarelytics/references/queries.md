@@ -15,7 +15,7 @@ Auth: `X-API-Key: <QUERY_API_KEY>` header required.
 |---|---|---|
 | `top-pages` | | Most viewed pages |
 | `top-pages-visitors` | | Top pages with views + unique visitor counts |
-| `top-pages-stories` | | Top pages where path starts with `/a/` |
+| `top-pages-stories` | `prefix` (e.g. `/a/`; defaults to the site's stored `article_prefix`, 400 if neither) | Top pages under the article path prefix, with views and unique visitors |
 | `daily-views` | | Pageviews per day |
 | `daily-unique-visitors` | | Unique visitors per day |
 | `total-pageviews` | | Total pageviews in the period |

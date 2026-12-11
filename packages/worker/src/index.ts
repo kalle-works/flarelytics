@@ -12,23 +12,27 @@
  *   POST   /admin/sites/verify        — Verify a pending site claim via DNS TXT
  *   GET    /api/auth/login            — Start SSO login (PKCE)
  *   GET    /api/auth/oidc/callback    — Finish login, set session cookie
+ *   GET    /api/auth/methods          — Sign-in methods this deployment offers
+ *   POST   /api/auth/key-login        — Sign in with QUERY_API_KEY (only without OIDC)
  *   GET    /api/auth/me               — Current user: orgs, active_org, role, sites
  *   POST   /api/auth/switch-org       — Change active organization
  *   GET    /api/auth/logout           — Clear session + OIDC end-session
  */
 
 import { isV1Query, V1_QUERIES } from './queries/v1/index';
-import { readSession } from './auth/session';
-import { isAdminEmail, assertSiteAccess } from './auth/middleware';
+import { readRequestSession } from './auth/session';
+import { hasFullAccess, assertSiteAccess } from './auth/middleware';
 import {
   dashboardOrigins, authCorsHeaders,
-  handleLogin, handleCallback, handleLogout, handleMe, handleSwitchOrg,
+  handleLogin, handleCallback, handleLogout, handleMe, handleSwitchOrg, handleMethods, handleKeyLogin,
 } from './auth/routes';
 import { timingSafeEqual } from './auth/crypto';
 import type { Env } from './env';
 import { corsHeaders, dataCorsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
 import { bareHostname } from './hostname';
+import { isValidArticlePrefix, ARTICLE_PREFIX_HINT } from './article-prefix';
+import { getArticlePrefix } from './auth/sites-store';
 // Named import: esbuild then bundles only the version string, not the
 // whole manifest.
 import { version as VERSION } from '../package.json';
@@ -47,8 +51,9 @@ export { parseFilters, deviceType, browserName, osName, isBot, QUERY_TEMPLATES, 
 /**
  * Authorize a /query request. Returns null when allowed, or an error Response.
  *  1. Valid X-API-Key → full access (back-compat, programmatic).
- *  2. Else a valid session cookie scoped to the requested site (ADMIN_EMAILS
- *     bypass any site). No session → 401; foreign/missing site → 403/400.
+ *  2. Else a valid session cookie scoped to the requested site. Full-access
+ *     sessions (ADMIN_EMAILS, API-key sessions) bypass the site check.
+ *     No session → 401; foreign/missing site → 403/400.
  */
 async function authorizeQuery(
   request: Request, env: Env, site: string | null, cors: Record<string, string>,
@@ -56,14 +61,14 @@ async function authorizeQuery(
   const apiKey = request.headers.get('X-API-Key');
   if (apiKey && env.QUERY_API_KEY && timingSafeEqual(apiKey, env.QUERY_API_KEY)) return null;
 
-  const session = await readSession(request, env.SESSION_SECRET || '');
+  const session = await readRequestSession(request, env);
   if (!session) {
     return Response.json(
       { error: 'Unauthorized', hint: 'Sign in via /api/auth/login (cookie) or include X-API-Key.' },
       { status: 401, headers: cors },
     );
   }
-  if (isAdminEmail(env.ADMIN_EMAILS, session.email)) return null;
+  if (hasFullAccess(session, env.ADMIN_EMAILS)) return null;
   if (!site) {
     return Response.json(
       { error: 'Missing required param: site', hint: 'Add ?site=yoursite.com to scope the query.' },
@@ -96,6 +101,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   if (authError) return authError;
   const eventNameParam = url.searchParams.get('event_name') || '';
   const pageParam = url.searchParams.get('page') || '';
+  const prefixParam = url.searchParams.get('prefix') || '';
   const isV1 = url.searchParams.get('v') === '1';
   const filterClauses = parseFilters(url);
 
@@ -194,7 +200,29 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam), filterClauses);
+  // An explicit ?prefix= wins; without one, the site's stored article_prefix
+  // applies, so callers that predate the param (server-side scripts using
+  // X-API-Key included) keep working once the site has a prefix set.
+  let prefix = prefixParam;
+  // The stored prefix can change between two identical URLs, so a response
+  // built from it must not be cached.
+  let prefixFromSettings = false;
+  if (template.requiresPrefix) {
+    if (!url.searchParams.has('prefix')) {
+      try {
+        prefix = (await getArticlePrefix(env.SITE_CONFIG, siteParam)) ?? '';
+        prefixFromSettings = true;
+      } catch (err) {
+        console.log(`[query] could not read the stored article_prefix for ${siteParam}: ${err}`);
+        return Response.json({ error: 'Site settings unavailable', hint: 'Could not read the site\'s stored article_prefix from KV. Retry, or pass ?prefix=/a/ explicitly.' }, { status: 503, headers: { ...cors, 'Cache-Control': 'no-store' } });
+      }
+    }
+    if (!isValidArticlePrefix(prefix)) {
+      return Response.json({ error: 'Missing or invalid param: prefix', hint: `Add ?prefix=/a/ (your article path prefix), or store one for the site with PATCH /admin/sites { "site", "article_prefix" }. ${ARTICLE_PREFIX_HINT}` }, { status: 400, headers: cors });
+    }
+  }
+
+  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam, prefix), filterClauses);
 
   try {
     const response = await fetch(
@@ -217,7 +245,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     // Private: /query is API-key-protected; the key lives in a request header
     // so shared caches keying on URL+method could replay across keys. Live
     // queries stay no-store.
-    const cacheControl = isLive ? 'no-store' : 'private, max-age=300, must-revalidate';
+    const cacheControl = isLive ? 'no-store' : prefixFromSettings ? 'private, no-store' : 'private, max-age=300, must-revalidate';
     return new Response(data, {
       headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': cacheControl },
     });
@@ -287,6 +315,8 @@ export default {
     if (pathname === '/api/auth/oidc/callback' && request.method === 'GET') return handleCallback(request, env);
     if (pathname === '/api/auth/logout') return handleLogout(request, env);
     if (pathname === '/api/auth/me' && request.method === 'GET') return handleMe(request, env);
+    if (pathname === '/api/auth/methods' && request.method === 'GET') return handleMethods(request, env);
+    if (pathname === '/api/auth/key-login' && request.method === 'POST') return handleKeyLogin(request, env);
     if (pathname === '/api/auth/switch-org' && request.method === 'POST') return handleSwitchOrg(request, env);
 
     if (pathname === '/track' && request.method === 'POST') return handleTrack(request, env, ctx);
@@ -297,6 +327,6 @@ export default {
     if (pathname === '/query' && request.method === 'GET') return handleQuery(request, env);
     if (pathname === '/admin/sites' || pathname === '/admin/sites/verify') return handleAdminSites(request, env);
 
-    return Response.json({ error: 'Not Found', hint: 'Available endpoints: POST /track, GET /query, GET /public-stats, GET /tracker.js, GET /health, GET /config, GET|POST|DELETE /admin/sites, /api/auth/{login,oidc/callback,logout,me,switch-org}' }, { status: 404 });
+    return Response.json({ error: 'Not Found', hint: 'Available endpoints: POST /track, GET /query, GET /public-stats, GET /tracker.js, GET /health, GET /config, GET|POST|DELETE /admin/sites, /api/auth/{login,oidc/callback,logout,me,methods,key-login,switch-org}' }, { status: 404 });
   },
 };
