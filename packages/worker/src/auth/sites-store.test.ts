@@ -4,6 +4,7 @@ import {
   SiteConflictError, NoClaimError, VerificationError,
   type PendingClaim,
 } from './sites-store';
+import { CorruptAllowedOriginsError } from '../allowed-origins';
 
 function mockKV() {
   const store = new Map<string, string>();
@@ -45,6 +46,13 @@ describe('claimSite', () => {
     expect(a.verification.value).toBe(b.verification.value);
   });
 
+  it('gives a legacy www. owner key no ownership: claiming the apex needs DNS proof, for any org', async () => {
+    const { kv } = mockKV();
+    await kv.put('site_owner:www.example.com', 'org-2');
+    expect(await claimSite(kv, 'org-2', 'example.com')).toHaveProperty('pending', true);
+    expect(await claimSite(kv, 'org-1', 'example.com')).toHaveProperty('pending', true);
+  });
+
   it('rejects claiming a hostname owned by another org (IDOR/cross-tenant)', async () => {
     const { kv } = mockKV();
     await kv.put('site_owner:example.com', 'org-2');
@@ -57,6 +65,14 @@ describe('claimSite', () => {
     const result = await claimSite(kv, 'org-1', 'example.com', 'Example');
     expect(result).toEqual([{ hostname: 'example.com', label: 'Example' }]);
   });
+
+  it('gives a site the org already owns both /track origins (sites verified before the www. rule had only one)', async () => {
+    const { kv, store } = mockKV();
+    store.set('site_owner:example.com', 'org-1');
+    store.set('allowed_origins', JSON.stringify(['https://example.com']));
+    await claimSite(kv, 'org-1', 'example.com');
+    expect(JSON.parse(store.get('allowed_origins')!).sort()).toEqual(['https://example.com', 'https://www.example.com']);
+  });
 });
 
 describe('verifySite', () => {
@@ -68,7 +84,19 @@ describe('verifySite', () => {
     expect(sites).toEqual([{ hostname: 'example.com', label: 'Example' }]);
     expect(await siteOwner(kv, 'example.com')).toBe('org-1');
     expect(store.get('site_claim:org-1:example.com')).toBeUndefined(); // claim consumed
-    expect(JSON.parse(store.get('allowed_origins')!)).toContain('https://example.com');
+    // /track strips www. when storing blob10, so a verified site accepts both origins.
+    expect(JSON.parse(store.get('allowed_origins')!).sort()).toEqual(['https://example.com', 'https://www.example.com']);
+  });
+
+  it('does not accept the TXT record at _flarelytics.www.<host> as proof for the apex', async () => {
+    // Whoever controls only www (delegated DNS, or www.<public suffix>) must not get the apex.
+    const { kv } = mockKV();
+    const claim = await claimSite(kv, 'org-1', 'example.com') as PendingClaim;
+    const doh = (async (url: string) => new Response(JSON.stringify(
+      url.includes(encodeURIComponent('_flarelytics.www.example.com')) ? { Answer: [{ data: `"${claim.verification.value}"` }] } : { Answer: [] },
+    ), { status: 200 })) as unknown as typeof fetch;
+    await expect(verifySite(kv, 'org-1', 'example.com', undefined, doh)).rejects.toBeInstanceOf(VerificationError);
+    expect(await siteOwner(kv, 'example.com')).toBeNull();
   });
 
   it('fails verification when the TXT record is absent', async () => {
@@ -107,8 +135,8 @@ describe('removeSite', () => {
     expect(after).toEqual([]);
     expect(await siteOwner(kv, 'a.com')).toBeNull(); // released for re-claim
     // The org no longer owns this site, so /track must stop accepting (and
-    // billing) events for it — the origin verifySite added is released too.
-    expect(JSON.parse(store.get('allowed_origins')!)).not.toContain('https://a.com');
+    // billing) events for it — the origins verifySite added are released too.
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual([]);
   });
 
   it('leaves other origins in the global allowlist untouched', async () => {
@@ -121,6 +149,32 @@ describe('removeSite', () => {
     const origins = JSON.parse(store.get('allowed_origins')!);
     expect(origins).not.toContain('https://a.com');
     expect(origins).toContain('https://b.com');
+  });
+
+  it('changes nothing when the origin list is corrupt, so no half-removed site is left behind', async () => {
+    const { kv, store } = mockKV();
+    store.set('site_owner:a.com', 'org-1');
+    store.set('org:org-1:sites', JSON.stringify([{ hostname: 'a.com', label: 'A' }]));
+    store.set('allowed_origins', '["https://a.com"');
+    await expect(removeSite(kv, 'org-1', 'a.com')).rejects.toBeInstanceOf(CorruptAllowedOriginsError);
+    expect(store.get('site_owner:a.com')).toBe('org-1');
+    expect(JSON.parse(store.get('org:org-1:sites')!)).toEqual([{ hostname: 'a.com', label: 'A' }]);
+  });
+
+  it('releases the origins on a retry after the owner key is already gone', async () => {
+    // A previous call deleted site_owner:a.com and then failed.
+    const { kv, store } = mockKV();
+    store.set('org:org-1:sites', JSON.stringify([{ hostname: 'a.com', label: 'A' }]));
+    store.set('allowed_origins', JSON.stringify(['https://a.com', 'https://www.a.com', 'https://b.com']));
+    await removeSite(kv, 'org-1', 'a.com');
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual(['https://b.com']);
+  });
+
+  it('leaves the origins of a site the org never had (e.g. added through X-API-Key) alone', async () => {
+    const { kv, store } = mockKV();
+    store.set('allowed_origins', JSON.stringify(['https://api-added.com']));
+    await removeSite(kv, 'org-1', 'api-added.com');
+    expect(JSON.parse(store.get('allowed_origins')!)).toEqual(['https://api-added.com']);
   });
 
   it('does not release ownership held by a different org', async () => {

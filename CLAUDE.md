@@ -213,19 +213,27 @@ Modeled on helpparibotti's multi-org auth.
   first-party same-site across `app.flarelytics.dev` (dashboard) and
   `api.flarelytics.dev` (worker) — `SameSite=Lax`, survives Safari/Chrome
   third-party-cookie blocking. Empty `COOKIE_DOMAIN` → degraded `SameSite=None`.
-- **Org→site ownership (DNS-verified):** an org may only add a hostname it
-  proves it controls. `POST /admin/sites` returns a pending claim with a DNS TXT
-  record (`_flarelytics.<host>` = `flarelytics-site-verification=<token>`);
-  `POST /admin/sites/verify` confirms it via DNS-over-HTTPS and grants exclusive
-  ownership. KV layout (all via `auth/sites-store.ts`): `org:<orgId>:sites`
-  (verified, queryable), `site_owner:<hostname>` (global exclusive owner —
-  blocks cross-tenant claims with 409), `site_claim:<orgId>:<host>` (pending
-  token). This is the authz layer above AE; `blob10` is unchanged and `org_id`
-  is never written to Analytics Engine.
-- **Authorization:** `/query` requires the requested `?site=` to be in the active
-  org's verified site list (`ADMIN_EMAILS` bypass any site). `/admin/sites`
-  mutations need owner/admin role + a same-origin request (CSRF guard).
-  `/switch-org` is IDOR-checked against the signed session's org list.
+- **Org→site ownership (DNS-verified, bare host only):** an org may only add a
+  hostname it proves it controls. `POST /admin/sites` returns a pending claim
+  with a DNS TXT record at the apex (`_flarelytics.<bare host>` =
+  `flarelytics-site-verification=<token>`); `POST /admin/sites/verify` confirms
+  it via DNS-over-HTTPS and grants exclusive ownership. Hostnames are stored
+  bare (lowercase, leading `www.` labels stripped, as `/track` writes `blob10`),
+  so the apex proof covers `www.<host>` too. A record at
+  `_flarelytics.www.<host>` proves nothing, because `www` can be delegated to
+  someone else. KV layout (all via `auth/sites-store.ts`): `org:<orgId>:sites`
+  (verified site list), `site_owner:<bare host>` (global exclusive owner,
+  blocks cross-tenant claims with 409), `site_claim:<orgId>:<bare host>`
+  (pending token). Only bare keys and bare list entries grant anything. `www.`
+  keys written by older releases are inert. This is the authz layer above AE:
+  `blob10` is unchanged and `org_id` is never written to Analytics Engine.
+- **Authorization:** `/query` normalizes `?site=` once to the bare host and
+  needs it both in the active org's site list and in `site_owner:<bare host>`
+  for that org. `GET /admin/sites` and `/api/auth/me` list only sites that pass
+  the same check. `ADMIN_EMAILS` bypasses any site, but only for an email the
+  provider marks `email_verified: true`. `/admin/sites` mutations need the
+  owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
+  IDOR-checked against the signed session's org list.
 - **Roles:** `owner`/`admin` manage sites; `member` is read-only.
 - **Back-compat:** `X-API-Key` remains a full-access programmatic key for
   `/query`, `/admin/sites` (legacy global `allowed_origins`), and server-side
@@ -237,8 +245,20 @@ Modeled on helpparibotti's multi-org auth.
 - **Backfill:** existing `allowed_origins` sites belong to no org. Superadmins
   (`ADMIN_EMAILS`) see all sites immediately. At rollout, **seed ownership** for
   each currently-tracked hostname so nobody can first-claim it: set
-  `site_owner:<hostname>` and `org:<ownerOrgId>:sites` in KV (e.g. via
-  `wrangler kv key put`). New sites go through the DNS-verified claim flow.
+  `site_owner:<bare host>` and add the bare host to `org:<ownerOrgId>:sites` in
+  KV (e.g. via `wrangler kv key put`). New sites go through the DNS-verified
+  claim flow.
+- **www. ownership migration (run at rollout):** when deploying bare-host-only
+  ownership, run `packages/worker/scripts/migrate-www-ownership.mjs` before or
+  right after the deploy. After the deploy, ownership stored only under `www.`
+  grants nothing; the script cleans it up and lists the orgs that must
+  re-verify at the apex. By default it does a dry run and prints the plan;
+  `--apply` writes it. Split ownership resolves to the bare owner, a same-org
+  duplicate is deduped, and stale `www.` claims are deleted. A `www.`-only
+  owner is reported as needing re-verification at the apex and is never
+  renamed to the bare key. Use `--grant <host>=<orgId>` only after you have
+  confirmed by hand that the org controls the apex. The script header
+  documents usage.
 
 ## Skill routing
 

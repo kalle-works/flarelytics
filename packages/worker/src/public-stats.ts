@@ -9,6 +9,7 @@
 import type { Env } from './env';
 import { corsHeaders } from './cors';
 import { QUERY_TEMPLATES, PERIOD_MAP, runCFQuery } from './queries/v0';
+import { bareHostname } from './hostname';
 
 interface PublicStatsResult {
   period: string;
@@ -31,7 +32,9 @@ export async function handlePublicStats(request: Request, env: Env): Promise<Res
   const cors = corsHeaders(origin, [], true);
 
   const url = new URL(request.url);
-  const siteParam = url.searchParams.get('site');
+  // blob10 holds the bare hostname, so `?site=www.example.com` means example.com.
+  const rawSiteParam = url.searchParams.get('site');
+  const siteParam = rawSiteParam ? bareHostname(rawSiteParam) : rawSiteParam;
 
   if (!siteParam) {
     return Response.json(
@@ -51,7 +54,7 @@ export async function handlePublicStats(request: Request, env: Env): Promise<Res
   // Only allow sites explicitly listed in PUBLIC_STATS_SITES
   const allowedSites = (env.PUBLIC_STATS_SITES || '')
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => bareHostname(s.trim()))
     .filter(Boolean);
 
   if (allowedSites.length === 0 || !allowedSites.includes(siteParam)) {

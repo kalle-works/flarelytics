@@ -106,6 +106,52 @@ describe('POST /admin/sites', () => {
     expect(res.status).toBe(400);
   });
 
+  it('stores only the API-added origin in KV; env origins stay config and are not copied', async () => {
+    const env = makeEnv();
+    await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://newsite.com' }),
+    }), env, {} as ExecutionContext);
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://newsite.com']);
+  });
+
+  it('refuses to overwrite a corrupt allowed_origins value and leaves it as it was', async () => {
+    const env = makeEnv();
+    await env.SITE_CONFIG.put('allowed_origins', '["https://a.com", "https://b.com"');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://newsite.com' }),
+    }), env, {} as ExecutionContext);
+    vi.restoreAllMocks();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toHaveProperty('hint');
+    expect(await env.SITE_CONFIG.get('allowed_origins')).toBe('["https://a.com", "https://b.com"');
+  });
+
+  it('returns 400 (not 500) for a malformed JSON body', async () => {
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: '{not json',
+    }), makeEnv(), {} as ExecutionContext);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty('hint');
+  });
+
+  it('does not treat POST /admin/sites/verify with an API key as an origin add', async () => {
+    const env = makeEnv();
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites/verify', {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://sneaky.com' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).not.toBe(200);
+    expect(await env.SITE_CONFIG.get('allowed_origins')).toBeNull();
+  });
+
   it('does not duplicate existing origin', async () => {
     const env = makeEnv();
     const addReq = () => new Request('https://worker.test/admin/sites', {
@@ -135,6 +181,22 @@ describe('DELETE /admin/sites', () => {
     const body = await res.json() as { sites: string[] };
     expect(body.sites).not.toContain('https://remove-me.com');
     expect(body.sites).toContain('https://example.com');
+  });
+
+  it('drops the KV copy of an env origin but answers 409 because ALLOWED_ORIGINS still lists it', async () => {
+    const env = makeEnv();
+    // Older releases seeded KV with a copy of the env list.
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://example.com', 'https://kiiru.fi', 'https://api-added.com']));
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE',
+      headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: 'https://example.com' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(409);
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://kiiru.fi', 'https://api-added.com']);
+    const { ctx } = makeCtx();
+    const track = await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: 'https://example.com' }), env, ctx);
+    expect(track.status).toBe(204);
   });
 });
 
@@ -458,7 +520,8 @@ describe('POST /track — Phase 0.5 dual-emit (Kiiru only)', () => {
     expect(env.BOT_EVENTS.writeDataPoint).not.toHaveBeenCalled();
   });
 
-  it('legacy write still succeeds when v1 emit throws (failsafe)', async () => {
+  it('legacy write still succeeds when v1 emit throws (failsafe), and the failed v1 write is logged', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = makeEnv({
       PAGEVIEW_EVENTS: { writeDataPoint: vi.fn(() => { throw new Error('AE down'); }) },
     });
@@ -471,6 +534,9 @@ describe('POST /track — Phase 0.5 dual-emit (Kiiru only)', () => {
     expect(res.status).toBe(204);
     expect(env.ANALYTICS.writeDataPoint).toHaveBeenCalledTimes(1);
     await settle(); // v1 throw is swallowed inside waitUntil — must not reject
+    // The emit helper swallows the AE error; the failure must still reach the logs.
+    expect(log.mock.calls.some(([line]) => /\[track\] v1 dual-emit failed: pageview_v1 .*site=kiiru\.fi/.test(String(line)))).toBe(true);
+    log.mockRestore();
   });
 
   it('v1 emit still runs when legacy write throws (forward-compat)', async () => {
@@ -577,9 +643,12 @@ describe('GET /query?v=1 (Distribution Loop)', () => {
     expect(res.status).toBe(400);
   });
 
-  it('rejects unsupported period', async () => {
+  it('rejects unsupported period with a hint on the valid periods and the ~90-day retention', async () => {
     const res = await worker.fetch(v1Req('q=loop-overview&site=kiiru.fi&period=1y'), makeEnv(), {} as ExecutionContext);
     expect(res.status).toBe(400);
+    const body = await res.json() as { hint: string };
+    expect(body.hint).toContain('90d');
+    expect(body.hint).toMatch(/about 90 days/);
   });
 
   function classifyV1Sql(sql: string): 'shares' | 'sharesTotal' | 'pageviews' | 'paths' | 'engagement' | 'socialInbound' | 'unknown' {
@@ -692,6 +761,21 @@ describe('GET /query?v=1 (Distribution Loop)', () => {
     expect(body.kpis.secondary_share_rate).toBeNull();
     expect(body.articles).toEqual([]);
     fetchMock.mockRestore();
+  });
+});
+
+describe('GET /query period', () => {
+  it('rejects 180d (Analytics Engine keeps about 90 days) with a hint listing the valid periods', async () => {
+    const res = await worker.fetch(
+      new Request('https://worker.test/query?q=top-pages&site=example.com&period=180d', { headers: { 'X-API-Key': 'test-key' } }),
+      makeEnv(), {} as ExecutionContext,
+    );
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string; hint: string; available: string[] };
+    expect(body.error).toBe('Invalid period');
+    expect(body.available).toEqual(['7d', '14d', '30d', '60d', '90d']);
+    for (const p of body.available) expect(body.hint).toContain(p);
+    expect(body.hint).toMatch(/about 90 days/);
   });
 });
 
@@ -978,6 +1062,20 @@ describe('GET /public-stats', () => {
     expect(res.status).toBe(403);
   });
 
+  it('serves ?site=www.<host> as the bare host /track writes to blob10', async () => {
+    const fetchMock = makeCfMock();
+    const res = await worker.fetch(
+      new Request('https://worker.test/public-stats?site=www.example.com'),
+      makeEnv({ PUBLIC_STATS_SITES: 'example.com' }),
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    const sqls = fetchMock.mock.calls.map((c) => String(c[1]?.body));
+    expect(sqls.every((sql) => sql.includes("blob10 = 'example.com'"))).toBe(true);
+    expect(((await res.json()) as { site: string }).site).toBe('example.com');
+    fetchMock.mockRestore();
+  });
+
   it('returns 403 when PUBLIC_STATS_SITES is empty', async () => {
     const res = await worker.fetch(
       new Request('https://worker.test/public-stats?site=example.com'),
@@ -1105,12 +1203,30 @@ describe('multi-org auth — /query', () => {
     const fetchMock = cfMock();
     const env = authEnv();
     await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
+    await env.SITE_CONFIG.put('site_owner:example.com', 'u1');
     const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
     const res = await worker.fetch(
       new Request('https://worker.test/query?q=top-pages&site=example.com', { headers: { Cookie: cookie } }),
       env, {} as ExecutionContext,
     );
     expect(res.status).toBe(200);
+    fetchMock.mockRestore();
+  });
+
+  it('session may query a www.-prefixed site its org owns, and the SQL scopes to the bare hostname (www.www. too)', async () => {
+    const fetchMock = cfMock();
+    const env = authEnv();
+    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'example.com', label: 'example.com' }]));
+    await env.SITE_CONFIG.put('site_owner:example.com', 'u1');
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/query?q=top-pages&site=www.www.example.com', { headers: { Cookie: cookie } }),
+      env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    const sql = String(fetchMock.mock.calls[0][1]?.body);
+    expect(sql).toContain("blob10 = 'example.com'");
+    expect(sql).not.toContain('www.');
     fetchMock.mockRestore();
   });
 
@@ -1160,6 +1276,24 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     expect(Array.isArray(body.sites)).toBe(true);
   });
 
+  it('session GET lists only the sites the org owns (no www. leftovers, no sites owned elsewhere)', async () => {
+    const env = authEnv();
+    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([
+      { hostname: 'mine.com', label: 'Mine' },
+      { hostname: 'www.mine.com', label: 'Mine' },
+      { hostname: 'theirs.com', label: 'Theirs' },
+    ]));
+    await env.SITE_CONFIG.put('site_owner:mine.com', 'u1');
+    await env.SITE_CONFIG.put('site_owner:theirs.com', 'u2');
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/admin/sites', { headers: { Cookie: cookie } }),
+      env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sites: [{ hostname: 'mine.com', label: 'Mine' }] });
+  });
+
   it('owner POST returns a pending DNS-TXT claim (no access until verified)', async () => {
     const env = authEnv();
     const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
@@ -1177,6 +1311,37 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     // Not granted yet.
     const session = await env.SITE_CONFIG.get('org:u1:sites');
     expect(session).toBeNull();
+  });
+
+  it('a claim for www.<host> is a claim for the bare host /track writes to blob10', async () => {
+    const env = authEnv();
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/admin/sites', {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostname: 'https://www.newsite.com' }),
+      }), env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(202);
+    const body = await res.json() as { hostname: string; verification: { name: string } };
+    expect(body.hostname).toBe('newsite.com');
+    expect(body.verification.name).toBe('_flarelytics.newsite.com');
+  });
+
+  it('DELETE on /admin/sites/verify is 405 and removes nothing', async () => {
+    const env = authEnv();
+    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'mine.com', label: 'Mine' }]));
+    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
+    const res = await worker.fetch(
+      new Request('https://worker.test/admin/sites/verify', {
+        method: 'DELETE',
+        headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostname: 'mine.com' }),
+      }), env, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(405);
+    expect(JSON.parse((await env.SITE_CONFIG.get('org:u1:sites'))!)).toEqual([{ hostname: 'mine.com', label: 'Mine' }]);
   });
 
   it('owner can verify a claim via DNS TXT and then gains access', async () => {
@@ -1325,18 +1490,6 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('GET returns the active org site list for a session', async () => {
-    const env = authEnv();
-    await env.SITE_CONFIG.put('org:u1:sites', JSON.stringify([{ hostname: 'mine.com', label: 'Mine' }]));
-    const cookie = await cookieFor({ email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', []), active_org: 'u1', secret: SECRET });
-    const res = await worker.fetch(
-      new Request('https://worker.test/admin/sites', { headers: { Cookie: cookie } }),
-      env, {} as ExecutionContext,
-    );
-    expect(res.status).toBe(200);
-    const body = await res.json() as { sites: { hostname: string }[] };
-    expect(body.sites).toEqual([{ hostname: 'mine.com', label: 'Mine' }]);
-  });
 });
 
 // ── Timing-safe X-API-Key comparisons ─────────────────────────────────────────

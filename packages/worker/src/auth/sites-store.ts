@@ -11,16 +11,26 @@
  *   org:<orgId>:sites        → [{hostname,label}]   verified sites an org can query
  *   site_owner:<hostname>    → orgId                 global exclusive owner
  *   site_claim:<orgId>:<host>→ token                 pending (unverified) claim
- *   allowed_origins          → string[]              global /track CORS list
+ *   allowed_origins          → string[]              runtime part of the /track CORS
+ *                                                    list (see allowed-origins.ts)
+ *
+ * Hostnames are stored bare (lowercase, no leading `www.`), matching what
+ * /track writes to blob10. Only bare keys and bare list entries grant anything.
+ * Owner keys and list entries written under the `www.` form by older releases
+ * are inert until scripts/migrate-www-ownership.mjs resolves them.
  *
  * Verification: the claimer adds a DNS TXT record at `_flarelytics.<hostname>`
- * containing the claim token; the worker confirms it via DNS-over-HTTPS before
- * granting ownership.
+ * (the apex, never `www.`) containing the claim token; the worker confirms it
+ * via DNS-over-HTTPS before granting ownership. Proof at the apex covers the
+ * `www.` form too, because both write the same blob10. The reverse does not
+ * hold: `www` can be delegated to another party, and `www.<public suffix>`
+ * normalizes to the suffix itself.
  */
 
 import { base64urlEncode, randomBytes } from './crypto';
+import { addKvAllowedOrigins, removeKvAllowedOrigins, assertKvAllowedOriginsWritable } from '../allowed-origins';
+import { bareHostname } from '../hostname';
 
-const GLOBAL_ORIGINS_KEY = 'allowed_origins';
 const CLAIM_TTL_SECS = 30 * 24 * 60 * 60; // pending claims expire after 30 days
 const TXT_RECORD_NAME = (hostname: string) => `_flarelytics.${hostname}`;
 const TXT_PREFIX = 'flarelytics-site-verification=';
@@ -54,10 +64,24 @@ export async function listSites(kv: KVNamespace, orgId: string): Promise<OrgSite
   }
 }
 
-/** The org that owns a hostname, or null if unclaimed. */
+/**
+ * The sites an org can actually query: bare list entries whose owner key names
+ * the org. Legacy `www.` entries and entries whose ownership moved elsewhere
+ * are left out, so what the dashboard shows matches what /query allows.
+ */
+export async function listOwnedSites(kv: KVNamespace, orgId: string): Promise<OrgSite[]> {
+  const sites = (await listSites(kv, orgId)).filter((s) => typeof s?.hostname === 'string' && bareHostname(s.hostname) === s.hostname);
+  const owners = await Promise.all(sites.map((s) => siteOwner(kv, s.hostname)));
+  return sites.filter((_, i) => owners[i] === orgId);
+}
+
+/**
+ * The org that owns a hostname, or null if unclaimed. Reads only the bare
+ * owner key; a legacy `site_owner:www.<host>` key grants nothing.
+ */
 export async function siteOwner(kv: KVNamespace, hostname: string): Promise<string | null> {
   if (!kv || !hostname) return null;
-  return kv.get(ownerKey(hostname));
+  return kv.get(ownerKey(bareHostname(hostname)));
 }
 
 /**
@@ -70,10 +94,11 @@ export async function siteOwner(kv: KVNamespace, hostname: string): Promise<stri
 export async function claimSite(
   kv: KVNamespace, orgId: string, hostname: string, label?: string,
 ): Promise<OrgSite[] | PendingClaim> {
+  hostname = bareHostname(hostname);
   const owner = await siteOwner(kv, hostname);
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
   if (owner === orgId) {
-    return ensureInList(kv, orgId, hostname, label);
+    return grantOwnedSite(kv, orgId, hostname, label);
   }
 
   let token = await kv.get(claimKey(orgId, hostname));
@@ -99,15 +124,19 @@ export async function verifySite(
   kv: KVNamespace, orgId: string, hostname: string, label?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<OrgSite[]> {
+  hostname = bareHostname(hostname);
   const owner = await siteOwner(kv, hostname);
   if (owner && owner !== orgId) throw new SiteConflictError(hostname);
-  if (owner === orgId) return ensureInList(kv, orgId, hostname, label);
+  if (owner === orgId) return grantOwnedSite(kv, orgId, hostname, label);
 
   const token = await kv.get(claimKey(orgId, hostname));
   if (!token) throw new NoClaimError(hostname);
 
-  const ok = await dnsTxtContains(hostname, TXT_PREFIX + token, fetchImpl);
-  if (!ok) throw new VerificationError(hostname, TXT_RECORD_NAME(hostname), TXT_PREFIX + token);
+  // Only the apex record proves control of the site (see the file header).
+  const expected = TXT_PREFIX + token;
+  if (!(await dnsTxtContains(hostname, expected, fetchImpl))) {
+    throw new VerificationError(hostname, TXT_RECORD_NAME(hostname), expected);
+  }
 
   // Re-check ownership right before committing to narrow the claim race.
   const ownerNow = await siteOwner(kv, hostname);
@@ -115,27 +144,52 @@ export async function verifySite(
 
   await kv.put(ownerKey(hostname), orgId);
   await kv.delete(claimKey(orgId, hostname));
-  const sites = await ensureInList(kv, orgId, hostname, label);
-  await addGlobalOrigin(kv, hostname);
-  return sites;
+  return grantOwnedSite(kv, orgId, hostname, label);
 }
 
 /**
  * Remove a site from an org and release its global ownership + any pending
- * claim. When this org is the current owner, also releases the hostname's
- * origin from the global /track CORS allowlist that verifySite granted —
- * otherwise /track keeps accepting (and billing) events for a site no org
- * can query anymore.
+ * claim. Once no org owns the hostname, also releases the /track origins that
+ * verifySite granted; otherwise /track keeps accepting (and billing) events
+ * for a site no org can query anymore.
+ *
+ * Throws CorruptAllowedOriginsError before writing anything if the origin
+ * list cannot be updated. The org's list entry is written last, so a call
+ * that fails halfway can be retried and still releases the origins.
  */
 export async function removeSite(kv: KVNamespace, orgId: string, hostname: string): Promise<OrgSite[]> {
-  const sites = (await listSites(kv, orgId)).filter((s) => s.hostname !== hostname);
-  await kv.put(orgKey(orgId), JSON.stringify(sites));
-  const owner = await siteOwner(kv, hostname);
-  if (owner === orgId) {
-    await kv.delete(ownerKey(hostname));
-    await removeGlobalOrigin(kv, hostname);
+  hostname = bareHostname(hostname);
+  await assertKvAllowedOriginsWritable(kv);
+  const listed = await listSites(kv, orgId);
+  const wasListed = listed.some((s) => s.hostname === hostname);
+  const owned = (await siteOwner(kv, hostname)) === orgId;
+  if (owned) await kv.delete(ownerKey(hostname));
+  // Release on "no bare owner key left", not on "released in this call", so a
+  // retry after a failure releases too. Requiring a stake (owned or listed)
+  // keeps an org from revoking origins of a site it never had, such as one
+  // added through the X-API-Key API.
+  if ((owned || wasListed) && !(await siteOwner(kv, hostname))) {
+    await removeKvAllowedOrigins(kv, siteOrigins(hostname));
   }
+  const sites = listed.filter((s) => s.hostname !== hostname);
+  await kv.put(orgKey(orgId), JSON.stringify(sites));
   await kv.delete(claimKey(orgId, hostname));
+  return sites;
+}
+
+/** The /track origins a verified site gets: the bare host and its www. form. */
+function siteOrigins(hostname: string): string[] {
+  return [`https://${hostname}`, `https://www.${hostname}`];
+}
+
+/**
+ * Everything an owned site gets: a place in the org's list and both /track
+ * origins. Idempotent, so it also completes sites verified by older releases,
+ * which granted only `https://<host>`.
+ */
+async function grantOwnedSite(kv: KVNamespace, orgId: string, hostname: string, label?: string): Promise<OrgSite[]> {
+  const sites = await ensureInList(kv, orgId, hostname, label);
+  await addKvAllowedOrigins(kv, siteOrigins(hostname));
   return sites;
 }
 
@@ -162,32 +216,6 @@ async function dnsTxtContains(hostname: string, expected: string, fetchImpl: typ
   try { data = await res.json(); } catch { return false; }
   const answers = data.Answer || [];
   return answers.some((a) => typeof a.data === 'string' && a.data.replace(/"/g, '').includes(expected));
-}
-
-/** Union an https origin for `hostname` into the global CORS allowlist used by /track. */
-async function addGlobalOrigin(kv: KVNamespace, hostname: string): Promise<void> {
-  const origin = `https://${hostname}`;
-  const raw = await kv.get(GLOBAL_ORIGINS_KEY);
-  let origins: string[] = [];
-  if (raw) {
-    try { origins = JSON.parse(raw); } catch { origins = []; }
-  }
-  if (!Array.isArray(origins)) origins = [];
-  if (!origins.includes(origin)) {
-    origins.push(origin);
-    await kv.put(GLOBAL_ORIGINS_KEY, JSON.stringify(origins));
-  }
-}
-
-/** Remove the https origin for `hostname` from the global CORS allowlist (inverse of addGlobalOrigin). */
-async function removeGlobalOrigin(kv: KVNamespace, hostname: string): Promise<void> {
-  const origin = `https://${hostname}`;
-  const raw = await kv.get(GLOBAL_ORIGINS_KEY);
-  if (!raw) return;
-  let origins: string[];
-  try { origins = JSON.parse(raw); } catch { return; }
-  if (!Array.isArray(origins) || !origins.includes(origin)) return;
-  await kv.put(GLOBAL_ORIGINS_KEY, JSON.stringify(origins.filter((o) => o !== origin)));
 }
 
 export class SiteConflictError extends Error {

@@ -11,7 +11,7 @@
 import {
   generatePkce, generateState, generateNonce,
   buildOidcFlowCookie, readOidcFlowCookie, clearOidcFlowCookieHeader,
-  buildAuthorizeUrl, exchangeCode, verifyIdToken, buildEndSessionUrl,
+  buildAuthorizeUrl, exchangeCode, verifyIdToken, verifiedEmail, buildEndSessionUrl,
 } from './oidc';
 import {
   createSessionCookie, readSession, clearSessionCookieHeader, buildOrgList,
@@ -20,7 +20,7 @@ import {
   maybeRefreshSession, storeRefreshToken, deleteRefreshToken,
 } from './session-refresh';
 import { activeOrgId, isSameOrigin } from './middleware';
-import { listSites } from './sites-store';
+import { listOwnedSites } from './sites-store';
 
 const CALLBACK_PATH = '/api/auth/oidc/callback';
 const OIDC_SCOPE = 'openid email profile orgs roles offline_access';
@@ -156,7 +156,9 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
     return errResponse('ID-token virheellinen: ' + (e as Error).message, 401);
   }
 
-  const { email, name, picture, sub } = claims;
+  const { name, picture, sub } = claims;
+  // Only a provider-verified address goes into the session (it gates ADMIN_EMAILS).
+  const email = verifiedEmail(claims);
   if (!sub) return errResponse('ID-token ilman subjektia', 401);
 
   // Fail-safe: if the orgs scope was not granted the org model is misconfigured.
@@ -171,7 +173,7 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
   const active_org = sub; // default workspace is personal; switching is explicit
 
   const { cookieHeader, sid } = await createSessionCookie({
-    email: email || '', name, picture, sub, orgs, active_org, secret,
+    email, name, picture, sub, orgs, active_org, secret,
     cookieDomain: env.COOKIE_DOMAIN,
   });
 
@@ -230,7 +232,7 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
 
   const activeId = activeOrgId(session);
   const active = (session.orgs || []).find((o) => o.id === activeId) || null;
-  const sites = activeId ? await listSites(env.SITE_CONFIG, activeId) : [];
+  const sites = activeId ? await listOwnedSites(env.SITE_CONFIG, activeId) : [];
 
   const headers = new Headers({ 'Content-Type': 'application/json', ...cors });
   if (refreshCookie) headers.append('Set-Cookie', refreshCookie);

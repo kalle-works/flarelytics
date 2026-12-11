@@ -26,7 +26,9 @@ import {
 } from './auth/routes';
 import { timingSafeEqual } from './auth/crypto';
 import type { Env } from './env';
-import { corsHeaders, dataCorsHeaders, fetchAllowedOrigins } from './cors';
+import { corsHeaders, dataCorsHeaders } from './cors';
+import { fetchAllowedOrigins } from './allowed-origins';
+import { bareHostname } from './hostname';
 // Named import: esbuild then bundles only the version string, not the
 // whole manifest.
 import { version as VERSION } from '../package.json';
@@ -35,7 +37,7 @@ import { handleTrack, isBot, RESERVED_EVENTS } from './track';
 import { handleAdminSites } from './admin';
 import { handlePublicStats } from './public-stats';
 import { handleTrackerJs } from './tracker-script';
-import { QUERY_TEMPLATES, PERIOD_MAP, FILTER_BLOB, parseFilters, injectFilters } from './queries/v0';
+import { QUERY_TEMPLATES, PERIOD_MAP, INVALID_PERIOD_HINT, FILTER_BLOB, parseFilters, injectFilters } from './queries/v0';
 
 // Re-exported so existing imports of these helpers from './index' keep working.
 export { parseFilters, deviceType, browserName, osName, isBot, QUERY_TEMPLATES, PERIOD_MAP };
@@ -85,7 +87,10 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const queryName = url.searchParams.get('q');
   const periodParam = url.searchParams.get('period') || '30d';
-  const siteParam = url.searchParams.get('site');
+  // blob10 holds the bare hostname, so `?site=www.example.com` means example.com.
+  // Normalized once here; the access check and the SQL get this same string.
+  const rawSiteParam = url.searchParams.get('site');
+  const siteParam = rawSiteParam ? bareHostname(rawSiteParam) : rawSiteParam;
 
   const authError = await authorizeQuery(request, env, siteParam, cors);
   if (authError) return authError;
@@ -115,7 +120,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     }
     const v1Period = PERIOD_MAP[periodParam];
     if (!v1Period) {
-      return Response.json({ error: 'Invalid period', available: Object.keys(PERIOD_MAP) }, { status: 400, headers: cors });
+      return Response.json({ error: 'Invalid period', hint: INVALID_PERIOD_HINT, available: Object.keys(PERIOD_MAP) }, { status: 400, headers: cors });
     }
     try {
       const data = await V1_QUERIES[queryName].run(env, v1Period, siteParam);
@@ -148,7 +153,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const period = isLive ? "'unused'" : PERIOD_MAP[periodParam];
   if (!isLive && !period) {
     return Response.json(
-      { error: 'Invalid period', hint: `Use one of the valid period values. Example: ?period=30d`, available: Object.keys(PERIOD_MAP) },
+      { error: 'Invalid period', hint: INVALID_PERIOD_HINT, available: Object.keys(PERIOD_MAP) },
       { status: 400, headers: cors },
     );
   }

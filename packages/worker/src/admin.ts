@@ -7,36 +7,70 @@ import { readSession } from './auth/session';
 import { isSameOrigin, canManage, activeOrgId } from './auth/middleware';
 import { dashboardOrigins } from './auth/routes';
 import {
-  listSites, claimSite, verifySite, removeSite,
+  listOwnedSites, claimSite, verifySite, removeSite,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
-import { dataCorsHeaders, getAllowedOrigins } from './cors';
+import { dataCorsHeaders } from './cors';
+import {
+  fetchAllowedOrigins, envAllowedOrigins, addKvAllowedOrigins, removeKvAllowedOrigins,
+  CorruptAllowedOriginsError, ALLOWED_ORIGINS_KV_KEY,
+} from './allowed-origins';
+import { bareHostname } from './hostname';
+
+const SITES_PATH = '/admin/sites';
+const VERIFY_PATH = '/admin/sites/verify';
 
 export async function handleAdminSites(request: Request, env: Env): Promise<Response> {
+  try {
+    return await routeAdminSites(request, env);
+  } catch (err) {
+    if (!(err instanceof CorruptAllowedOriginsError)) throw err;
+    console.log(`[admin] ${err.message}`);
+    return Response.json({
+      error: 'allowed_origins is corrupt',
+      hint: `The SITE_CONFIG KV key "${ALLOWED_ORIGINS_KV_KEY}" is not a JSON array of origin strings, so it was not changed. Fix or delete it (wrangler kv key get/put --binding SITE_CONFIG ${ALLOWED_ORIGINS_KV_KEY}) and retry. /track keeps accepting ALLOWED_ORIGINS meanwhile.`,
+    }, { status: 500, headers: dataCorsHeaders(request, env) });
+  }
+}
+
+async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   const cors = dataCorsHeaders(request, env);
 
   if (!env.SITE_CONFIG) {
     return Response.json({ error: 'KV not configured', hint: 'Add a [[kv_namespaces]] binding named SITE_CONFIG to wrangler.toml and deploy.' }, { status: 503, headers: cors });
   }
 
+  const pathname = new URL(request.url).pathname;
+  const isVerify = pathname === VERIFY_PATH;
+
   // Legacy mode: a valid X-API-Key manages the GLOBAL allowed_origins list
-  // (programmatic/admin), unchanged for back-compat.
+  // (programmatic/admin), unchanged for back-compat. It exists only on
+  // /admin/sites: /verify is a session-only operation and must never fall
+  // into the origin-list handler.
   const apiKey = request.headers.get('X-API-Key');
-  if (apiKey && env.QUERY_API_KEY && timingSafeEqual(apiKey, env.QUERY_API_KEY)) {
+  if (pathname === SITES_PATH && apiKey && env.QUERY_API_KEY && timingSafeEqual(apiKey, env.QUERY_API_KEY)) {
     return handleAdminSitesLegacy(request, env, cors);
   }
 
   // Session mode: org-scoped management of the active organization's sites.
   const session = await readSession(request, env.SESSION_SECRET || '');
   if (!session) {
-    return Response.json({ error: 'Unauthorized', hint: 'Sign in via /api/auth/login or include X-API-Key.' }, { status: 401, headers: cors });
+    const hint = isVerify
+      ? 'Verifying a site claim needs a dashboard session. Sign in via /api/auth/login.'
+      : 'Sign in via /api/auth/login or include X-API-Key.';
+    return Response.json({ error: 'Unauthorized', hint }, { status: 401, headers: cors });
   }
   const orgId = activeOrgId(session);
   if (!orgId) return Response.json({ error: 'No active organization' }, { status: 403, headers: cors });
 
+  // /verify only verifies a pending claim; listing and removal live on /admin/sites.
+  if (isVerify && request.method !== 'POST') {
+    return Response.json({ error: 'Method not allowed', hint: 'Use POST /admin/sites/verify.' }, { status: 405, headers: { ...cors, Allow: 'POST' } });
+  }
+
   if (request.method === 'GET') {
-    const sites = await listSites(env.SITE_CONFIG, orgId);
+    const sites = await listOwnedSites(env.SITE_CONFIG, orgId);
     return Response.json({ sites }, { headers: cors });
   }
 
@@ -51,8 +85,6 @@ export async function handleAdminSites(request: Request, env: Env): Promise<Resp
     const body = await request.json().catch(() => ({})) as { hostname?: string; origin?: string; label?: string };
     const hostname = normalizeHostname(body.hostname || body.origin);
     if (!hostname) return Response.json({ error: 'hostname required', hint: 'Pass a plain hostname, e.g. example.com' }, { status: 400, headers: cors });
-
-    const isVerify = new URL(request.url).pathname.endsWith('/verify');
 
     if (request.method === 'DELETE') {
       const sites = await removeSite(env.SITE_CONFIG, orgId, hostname);
@@ -93,7 +125,11 @@ export async function handleAdminSites(request: Request, env: Env): Promise<Resp
   return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
 }
 
-/** Accepts a bare hostname or an origin URL and returns a plain hostname, or null if invalid. */
+/**
+ * Accepts a bare hostname or an origin URL and returns the site's bare hostname
+ * (lowercase, leading `www.` removed, as /track stores it in blob10), or null
+ * if invalid.
+ */
 export function normalizeHostname(input: string | undefined): string | null {
   const raw = (input || '').trim();
   if (!raw) return null;
@@ -103,51 +139,57 @@ export function normalizeHostname(input: string | undefined): string | null {
   } else if (raw.includes('/')) {
     host = raw.split('/')[0];
   }
-  host = host.toLowerCase();
+  host = bareHostname(host.toLowerCase());
   // Require a real dotted hostname: labels of [a-z0-9-] (no leading/trailing
   // hyphen), at least two labels, no leading/trailing/double dots.
   const HOSTNAME = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/;
   return HOSTNAME.test(host) ? host : null;
 }
 
-/** Legacy X-API-Key path: CRUD over the global allowed_origins CORS list. */
+/**
+ * Legacy X-API-Key path: CRUD over the runtime (KV) part of the /track CORS
+ * list. Responses list the effective allowlist (env + KV). Origins configured
+ * in the ALLOWED_ORIGINS env var are config: DELETE removes the KV copy but
+ * answers 409 while the env var still lists the origin.
+ */
 async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
-  const KV_KEY = 'allowed_origins';
-
-  async function readSites(): Promise<string[]> {
-    const raw = await env.SITE_CONFIG.get(KV_KEY);
-    if (raw) return JSON.parse(raw);
-    return getAllowedOrigins(env);
-  }
-
   if (request.method === 'GET') {
-    const sites = await readSites();
-    return Response.json({ sites }, { headers: cors });
+    return Response.json({ sites: await fetchAllowedOrigins(env) }, { headers: cors });
   }
+
+  if (request.method !== 'POST' && request.method !== 'DELETE') {
+    return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: 'Bad Request', hint: 'Body must be JSON, e.g. { "origin": "https://example.com" }' }, { status: 400, headers: cors });
+  }
+  const rawOrigin = body && typeof body === 'object' ? (body as { origin?: unknown }).origin : undefined;
+  const origin = typeof rawOrigin === 'string' ? rawOrigin.trim() : '';
+  if (!origin) return Response.json({ error: 'origin required', hint: 'Body must be JSON, e.g. { "origin": "https://example.com" }' }, { status: 400, headers: cors });
 
   if (request.method === 'POST') {
-    const body = await request.json() as { origin?: string };
-    const origin = body?.origin?.trim();
-    if (!origin) return Response.json({ error: 'origin required' }, { status: 400, headers: cors });
     try { new URL(origin); } catch {
       return Response.json({ error: 'origin must be a valid URL, e.g. https://example.com' }, { status: 400, headers: cors });
     }
-    const sites = await readSites();
-    if (!sites.includes(origin)) {
-      sites.push(origin);
-      await env.SITE_CONFIG.put(KV_KEY, JSON.stringify(sites));
-    }
-    return Response.json({ sites }, { headers: cors });
+    await addKvAllowedOrigins(env.SITE_CONFIG, [origin]);
+    return Response.json({ sites: await fetchAllowedOrigins(env) }, { headers: cors });
   }
 
-  if (request.method === 'DELETE') {
-    const body = await request.json() as { origin?: string };
-    const origin = body?.origin?.trim();
-    if (!origin) return Response.json({ error: 'origin required' }, { status: 400, headers: cors });
-    const sites = (await readSites()).filter((s) => s !== origin);
-    await env.SITE_CONFIG.put(KV_KEY, JSON.stringify(sites));
-    return Response.json({ sites }, { headers: cors });
+  // DELETE. Always drop the KV copy: older releases copied the whole env
+  // list into KV, and that copy would keep an origin allowed after it is
+  // removed from wrangler.toml.
+  await removeKvAllowedOrigins(env.SITE_CONFIG, [origin]);
+  const sites = await fetchAllowedOrigins(env);
+  if (envAllowedOrigins(env).includes(origin)) {
+    return Response.json({
+      error: 'origin is still configured in ALLOWED_ORIGINS',
+      hint: 'Removed from the runtime (KV) list, but the ALLOWED_ORIGINS env var still lists it, so /track keeps accepting it. Remove it from wrangler.toml and redeploy.',
+      sites,
+    }, { status: 409, headers: cors });
   }
-
-  return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
+  return Response.json({ sites }, { headers: cors });
 }
