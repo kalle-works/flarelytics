@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REQUIRED_SECRETS, runDeploy, secretsToUpload, type DeployInput } from '../src/deploy.js';
+import { REQUIRED_SECRETS, checkHealth, runDeploy, secretsToUpload, type DeployInput } from '../src/deploy.js';
 import { parseBaseConfig } from '../src/wrangler-config.js';
 import type { CommandResult, CommandRunner, RunOptions } from '../src/wrangler.js';
 
@@ -21,6 +21,7 @@ interface Call {
   toml?: string;
   bundle?: string;
   secretsFile?: string;
+  secretsMode?: number;
   secrets?: Record<string, string>;
 }
 
@@ -45,6 +46,7 @@ function fakeWrangler(projectDir: string, responses: { kvList?: string; deploy?:
       const i = args.indexOf('--secrets-file');
       if (i !== -1) {
         call.secretsFile = args[i + 1];
+        call.secretsMode = statSync(args[i + 1]).mode & 0o777;
         call.secrets = JSON.parse(readFileSync(args[i + 1], 'utf-8'));
       }
       return responses.deploy ?? ok(`Uploaded my-analytics\nDeployed my-analytics triggers\n  ${URL_}\n`);
@@ -77,6 +79,7 @@ describe('runDeploy', () => {
     }) as unknown as typeof fetch,
     sleep: async () => {},
     workerBundle,
+    workerVersion: '9.8.7',
   });
 
   const input = (overrides: Partial<DeployInput> = {}): DeployInput => ({
@@ -97,23 +100,32 @@ describe('runDeploy', () => {
     const { run, calls } = fakeWrangler(projectDir);
     const result = await runDeploy(input(), deps(run));
 
-    expect(calls.map((c) => c.args.slice(0, 3).join(' '))).toEqual([
+    expect(calls.map((c) => c.args[0] + ' ' + c.args[1] + ' ' + c.args[2])).toEqual([
       'kv namespace list',
       'kv namespace create',
-      'deploy --secrets-file ' + calls[2].secretsFile,
+      `deploy --config ${join(projectDir, 'wrangler.toml')}`,
     ]);
-    // Same title setup.sh looks up, so either path can re-run after the other.
+    // `<worker>-SITE_CONFIG` is the title a re-run looks up.
     expect(calls[1].args[3]).toBe('my-analytics-SITE_CONFIG');
     for (const call of calls) expect(call.options?.accountId).toBe(ACCOUNT);
+    // Account commands must not run inside a directory with someone else's wrangler config.
+    expect(calls[0].options?.cwd).toBeUndefined();
+    expect(calls[1].options?.cwd).toBeUndefined();
 
     const deployCall = calls[2];
-    expect(deployCall.options?.cwd).toBe(projectDir);
     expect(deployCall.toml).toContain(`id = "${KV_ID}"`);
     expect(deployCall.bundle).toBe('export default { fetch() {} };');
     expect(deployCall.secrets).toEqual({ QUERY_API_KEY: 'k', CF_API_TOKEN: 't' });
-    // Secrets never stay on disk after the deploy.
+    // Readable only by the user, outside the project directory, and gone after the deploy.
+    expect(deployCall.secretsMode).toBe(0o600);
+    expect(deployCall.secretsFile!.startsWith(projectDir)).toBe(false);
     expect(existsSync(deployCall.secretsFile!)).toBe(false);
 
+    // The next update compares this version with the one it ships.
+    expect(JSON.parse(readFileSync(join(projectDir, 'deployment.json'), 'utf-8'))).toEqual({
+      workerVersion: '9.8.7',
+      url: URL_,
+    });
     expect(fetched).toEqual([`${URL_}/health`]);
     expect(result).toMatchObject({ url: URL_, health: { ok: true }, settings: { kvNamespaceIds: { SITE_CONFIG: KV_ID } } });
   });
@@ -141,7 +153,38 @@ describe('runDeploy', () => {
       input({ secrets: {}, settings: { ...input().settings, kvNamespaceIds: { SITE_CONFIG: KV_ID } } }),
       deps(run),
     );
-    expect(calls.map((c) => c.args)).toEqual([['deploy']]);
+    expect(calls.map((c) => c.args)).toEqual([['deploy', '--config', join(projectDir, 'wrangler.toml')]]);
+  });
+});
+
+describe('checkHealth', () => {
+  const respond = (...responses: Array<Response | Error>) => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(url);
+      const next = responses.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  };
+
+  // A fresh workers.dev URL can take a few seconds to resolve.
+  it('retries while the worker is unreachable, then reports its version', async () => {
+    const { calls, fetchImpl } = respond(
+      new Error('ENOTFOUND'),
+      new Response('', { status: 404 }),
+      new Response('{"status":"healthy","version":"1.2.3"}', { status: 200 }),
+    );
+    expect(await checkHealth(URL_, fetchImpl, async () => {})).toMatchObject({ ok: true, version: '1.2.3' });
+    expect(calls).toHaveLength(3);
+  });
+
+  // 503 is the worker itself reporting a missing binding or secret; waiting will not fix it.
+  it('stops at a 503', async () => {
+    const { calls, fetchImpl } = respond(new Response('{"status":"degraded"}', { status: 503 }));
+    expect(await checkHealth(URL_, fetchImpl, async () => {})).toMatchObject({ ok: false, status: 503 });
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -160,6 +203,12 @@ describe('secretsToUpload', () => {
     expect(
       secretsToUpload(['QUERY_API_KEY', 'VISITOR_SALT', 'CF_API_TOKEN', 'CF_ACCOUNT_ID'], { accountId: ACCOUNT }, generate),
     ).toEqual({ SESSION_SECRET: 'new-session' });
+  });
+
+  it('leaves out a secret the user chose to skip', () => {
+    expect(
+      secretsToUpload(['QUERY_API_KEY', 'CF_API_TOKEN', 'CF_ACCOUNT_ID', 'SESSION_SECRET'], { accountId: ACCOUNT, skip: ['VISITOR_SALT'] }, generate),
+    ).toEqual({});
   });
 
   it('refuses to deploy without CF_API_TOKEN when the worker lacks it', () => {

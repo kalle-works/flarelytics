@@ -7,9 +7,11 @@
  *   2. worker/index.js and wrangler.toml are written
  *   3. `wrangler deploy --secrets-file` uploads code and missing secrets as one version
  *   4. the secrets file is deleted, whether or not the deploy succeeded
- *   5. GET /health confirms the worker runs with every binding and secret
+ *   5. deployment.json records the deployed worker version and URL
+ *   6. GET /health confirms the worker runs with every binding and secret
  */
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { GENERATED_SECRETS, generateSecrets } from './crypto.js';
@@ -23,6 +25,14 @@ import {
 } from './wrangler-config.js';
 import { type CommandRunner, createKvNamespace, deploy, findKvNamespace } from './wrangler.js';
 
+/** Written next to wrangler.toml after each deploy; read by the next update. */
+export const DEPLOYMENT_RECORD = 'deployment.json';
+
+export interface DeploymentRecord {
+  workerVersion: string;
+  url?: string;
+}
+
 /** Every secret the worker reads. OIDC_CLIENT_SECRET is left out: self-hosted installs use the API key. */
 export const REQUIRED_SECRETS = [...GENERATED_SECRETS, 'CF_API_TOKEN', 'CF_ACCOUNT_ID'] as const;
 
@@ -32,10 +42,10 @@ export const REQUIRED_SECRETS = [...GENERATED_SECRETS, 'CF_API_TOKEN', 'CF_ACCOU
  */
 export function secretsToUpload(
   existing: readonly string[],
-  input: { accountId: string; apiToken?: string },
+  input: { accountId: string; apiToken?: string; skip?: readonly string[] },
   generate: typeof generateSecrets = generateSecrets,
 ): Record<string, string> {
-  const missing = REQUIRED_SECRETS.filter((name) => !existing.includes(name));
+  const missing = REQUIRED_SECRETS.filter((name) => !existing.includes(name) && !input.skip?.includes(name));
   if (missing.length === 0) return {};
   const generated = generate();
   const secrets: Record<string, string> = {};
@@ -53,6 +63,17 @@ export interface HealthResult {
   ok: boolean;
   status: number;
   body: string;
+  /** The worker version /health reports, when the body has one. */
+  version?: string;
+}
+
+function healthVersion(body: string): string | undefined {
+  try {
+    const version = (JSON.parse(body) as { version?: unknown }).version;
+    return typeof version === 'string' ? version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function checkHealth(
@@ -66,7 +87,8 @@ export async function checkHealth(
     if (i > 0) await sleep(Math.min(2_000 * i, 8_000));
     try {
       const response = await fetchImpl(`${url}/health`, { signal: AbortSignal.timeout(10_000) });
-      last = { ok: response.status === 200, status: response.status, body: await response.text() };
+      const body = await response.text();
+      last = { ok: response.status === 200, status: response.status, body, version: healthVersion(body) };
       // 503 means the worker runs but reports a missing binding or secret: retrying will not fix it.
       if (last.ok || response.status === 503) return last;
     } catch (err) {
@@ -82,6 +104,10 @@ export interface DeployDeps {
   sleep: (ms: number) => Promise<void>;
   /** Path of the prebuilt worker bundle (dist/worker/index.js). */
   workerBundle: string;
+  /** Version of that bundle, recorded in deployment.json. */
+  workerVersion: string;
+  /** Deletes the secrets file even if the process is killed mid-deploy. */
+  guard?: { trackSecretsDir(dir: string): void; releaseSecretsDir(dir: string): void };
   onStep?: (message: string) => void;
 }
 
@@ -127,23 +153,31 @@ export async function runDeploy(input: DeployInput, deps: DeployDeps): Promise<D
   await writeFile(join(projectDir, 'wrangler.toml'), renderWranglerToml(base, settings), 'utf-8');
   step(`Wrote ${join(projectDir, 'wrangler.toml')} and ${mainPath}`);
 
-  // 3-4. Deploy with secrets, then remove the secrets file
+  // 3-4. Deploy with secrets, then remove the secrets file. It lives in a
+  // private temp directory (0700, file 0600), never in the project directory.
+  const configPath = join(projectDir, 'wrangler.toml');
   let url: string | undefined;
   if (Object.keys(input.secrets).length > 0) {
     const secretsDir = await mkdtemp(join(tmpdir(), 'flarelytics-secrets-'));
+    deps.guard?.trackSecretsDir(secretsDir);
     const secretsFile = join(secretsDir, 'secrets.json');
     try {
       await writeFile(secretsFile, JSON.stringify(input.secrets), { encoding: 'utf-8', mode: 0o600 });
-      ({ url } = await deploy(deps.run, projectDir, accountId, secretsFile));
+      ({ url } = await deploy(deps.run, configPath, accountId, secretsFile));
     } finally {
-      await rm(secretsDir, { recursive: true, force: true });
+      if (deps.guard) deps.guard.releaseSecretsDir(secretsDir);
+      else rmSync(secretsDir, { recursive: true, force: true });
     }
   } else {
-    ({ url } = await deploy(deps.run, projectDir, accountId));
+    ({ url } = await deploy(deps.run, configPath, accountId));
   }
   step(`Deployed ${workerName}${url ? ` to ${url}` : ''}`);
 
-  // 5. Health
+  // 5. Deployment record
+  const record: DeploymentRecord = { workerVersion: deps.workerVersion, ...(url ? { url } : {}) };
+  await writeFile(join(projectDir, DEPLOYMENT_RECORD), `${JSON.stringify(record, null, 2)}\n`, 'utf-8');
+
+  // 6. Health
   const health = url ? await checkHealth(url, deps.fetch, deps.sleep) : undefined;
   return { settings, url, health };
 }

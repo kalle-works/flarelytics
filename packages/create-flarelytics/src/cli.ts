@@ -1,11 +1,13 @@
 import * as p from '@clack/prompts';
 import pc from 'picocolors';
 import { existsSync } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkAnalyticsEngineAccess } from './cloudflare.js';
 import { REQUIRED_SECRETS, runDeploy, secretsToUpload } from './deploy.js';
+import { ExitGuard } from './exit-guard.js';
+import { compareVersions, deployedWorkerVersion, inspectProjectDir } from './project.js';
 import { parseApiToken, parseDatasetName, parseOrigins, parseWorkerName, type Parsed } from './validation.js';
 import {
   type BaseConfig,
@@ -14,7 +16,6 @@ import {
   kvBindings,
   kvNamespaceTitle,
   parseBaseConfig,
-  readProjectSettings,
 } from './wrangler-config.js';
 import { type Account, type CommandRunner, WranglerError, listSecrets, login, runWrangler, whoami } from './wrangler.js';
 
@@ -23,6 +24,7 @@ const MIN_NODE_MAJOR = 22;
 // dist/index.js sits next to dist/worker/ and one level below package.json.
 const WORKER_BUNDLE = fileURLToPath(new URL('./worker/index.js', import.meta.url));
 const EXAMPLE_TOML = fileURLToPath(new URL('./worker/wrangler.toml.example', import.meta.url));
+const WORKER_META = fileURLToPath(new URL('./worker/meta.json', import.meta.url));
 const PACKAGE_JSON = fileURLToPath(new URL('../package.json', import.meta.url));
 
 export const HELP = `
@@ -30,14 +32,14 @@ export const HELP = `
 
   ${pc.dim('Usage:')}
     npm create flarelytics@latest [project-directory]
-    npx create-flarelytics [project-directory]
+    npx create-flarelytics@latest [project-directory]
 
   Run it again in an existing project directory to update the worker to the
   version this CLI ships. Secrets and the API key are kept.
 
   ${pc.dim('Prerequisites:')}
     Node.js ${MIN_NODE_MAJOR}+, a Cloudflare account, and a Cloudflare API token with
-    Account > Account Analytics > Read. Wrangler runs through npx; the CLI
+    Account > Account Analytics > Read. Wrangler runs through npm exec; the CLI
     offers \`wrangler login\` when you are not logged in.
 
   ${pc.dim('Options:')}
@@ -45,11 +47,11 @@ export const HELP = `
     --version, -v    Show version
 `;
 
-async function readVersion(): Promise<string> {
+async function readJson<T>(path: string): Promise<T | null> {
   try {
-    return (JSON.parse(await readFile(PACKAGE_JSON, 'utf-8')) as { version?: string }).version ?? '0.0.0';
+    return JSON.parse(await readFile(path, 'utf-8')) as T;
   } catch {
-    return '0.0.0';
+    return null;
   }
 }
 
@@ -78,6 +80,12 @@ async function ask(options: Parameters<typeof p.text>[0]): Promise<string> {
   return value;
 }
 
+async function askYesNo(message: string, initialValue: boolean): Promise<boolean> {
+  const answer = await p.confirm({ message, initialValue });
+  if (p.isCancel(answer)) exitCancelled();
+  return answer;
+}
+
 async function ensureLoggedIn(run: CommandRunner, s: ReturnType<typeof p.spinner>) {
   s.start('Checking Cloudflare login (wrangler whoami)');
   let user = await whoami(run);
@@ -86,8 +94,9 @@ async function ensureLoggedIn(run: CommandRunner, s: ReturnType<typeof p.spinner
     return user;
   }
   s.stop('Wrangler is not logged in to Cloudflare');
-  const doLogin = await p.confirm({ message: 'Log in now? This opens a browser window (wrangler login).' });
-  if (p.isCancel(doLogin) || !doLogin) fail('Log in with `npx wrangler login`, then run create-flarelytics again.');
+  if (!(await askYesNo('Log in now? This opens a browser window (wrangler login).', true))) {
+    fail('Log in with `npx wrangler login`, then run create-flarelytics again.');
+  }
   if (!(await login(run))) fail('wrangler login failed.');
   user = await whoami(run);
   if (!user) fail('Still not logged in after wrangler login.');
@@ -108,21 +117,7 @@ async function chooseAccount(accounts: Account[]): Promise<Account> {
   return accounts.find((a) => a.id === id)!;
 }
 
-type ProjectState = { kind: 'new' } | { kind: 'update'; settings: ProjectSettings };
-
-async function inspectProjectDir(dir: string, base: BaseConfig): Promise<ProjectState> {
-  if (!existsSync(dir)) return { kind: 'new' };
-  const entries = await readdir(dir);
-  if (entries.length === 0) return { kind: 'new' };
-  const tomlPath = join(dir, 'wrangler.toml');
-  if (entries.includes('wrangler.toml')) {
-    const settings = readProjectSettings(await readFile(tomlPath, 'utf-8'), base);
-    if (settings) return { kind: 'update', settings };
-  }
-  fail(`${dir} is not empty and is not a create-flarelytics project. Pick a new directory.`);
-}
-
-async function askNewProjectSettings(account: Account, base: BaseConfig): Promise<Omit<ProjectSettings, 'kvNamespaceIds'>> {
+async function askNewProjectSettings(account: Account, base: BaseConfig): Promise<ProjectSettings> {
   const workerName = await ask({
     message: 'Worker name',
     placeholder: base.name,
@@ -148,6 +143,7 @@ async function askNewProjectSettings(account: Account, base: BaseConfig): Promis
     accountId: account.id,
     datasetName: datasetName.trim(),
     allowedOrigins: parsedOrigins.value,
+    kvNamespaceIds: {},
   };
 }
 
@@ -167,7 +163,7 @@ async function askApiToken(accountId: string): Promise<string> {
 }
 
 export async function main(argv: string[], run: CommandRunner = runWrangler): Promise<void> {
-  const version = await readVersion();
+  const version = (await readJson<{ version?: string }>(PACKAGE_JSON))?.version ?? '0.0.0';
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(`  create-flarelytics v${version}\n${HELP}`);
     return;
@@ -186,20 +182,23 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
 
   const nodeMajor = Number(process.versions.node.split('.')[0]);
   if (nodeMajor < MIN_NODE_MAJOR) fail(`Node.js ${process.version} found; Flarelytics needs Node.js ${MIN_NODE_MAJOR} or newer.`);
-  if (!existsSync(WORKER_BUNDLE) || !existsSync(EXAMPLE_TOML)) {
+  const meta = await readJson<{ workerVersion?: string }>(WORKER_META);
+  if (!existsSync(WORKER_BUNDLE) || !existsSync(EXAMPLE_TOML) || !meta?.workerVersion) {
     fail('The prebuilt worker is missing from this package (dist/worker/). Reinstall create-flarelytics, or run `npm run build` in a checkout.');
   }
+  const bundledVersion = meta.workerVersion;
   const base = parseBaseConfig(await readFile(EXAMPLE_TOML, 'utf-8'));
 
+  const guard = new ExitGuard().install();
   const s = p.spinner();
   try {
     const user = await ensureLoggedIn(run, s);
 
-    const dirArg = argv[0];
     const projectDir = resolve(
-      dirArg ?? (await ask({ message: 'Project directory', placeholder: './flarelytics', defaultValue: './flarelytics' })),
+      argv[0] ?? (await ask({ message: 'Project directory', placeholder: './flarelytics', defaultValue: './flarelytics' })),
     );
     const state = await inspectProjectDir(projectDir, base);
+    if (state.kind === 'refused') fail(state.reason);
 
     let settings: ProjectSettings;
     if (state.kind === 'update') {
@@ -208,44 +207,79 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
         fail(`This project deploys to account ${settings.accountId}, which your Cloudflare login cannot access.`);
       }
       p.log.info(
-        `Updating ${pc.bold(settings.workerName)} in ${projectDir}\n` +
+        `Updating ${pc.bold(settings.workerName)} in ${projectDir} to worker ${bundledVersion}\n` +
           `Origins: ${settings.allowedOrigins.join(', ')} ${pc.dim('(edit ALLOWED_ORIGINS in wrangler.toml to change)')}`,
       );
     } else {
-      const account = await chooseAccount(user.accounts);
-      settings = { ...(await askNewProjectSettings(account, base)), kvNamespaceIds: {} };
+      settings = await askNewProjectSettings(await chooseAccount(user.accounts), base);
     }
 
     s.start(`Looking for an existing worker named ${settings.workerName}`);
     const existingSecrets = await listSecrets(run, settings.accountId, settings.workerName);
     s.stop(existingSecrets ? `Worker ${settings.workerName} exists` : `No worker named ${settings.workerName} yet`);
+
     if (state.kind === 'new' && existingSecrets) {
-      const overwrite = await p.confirm({
-        message: `A worker named ${settings.workerName} already exists in this account. Replace its code with Flarelytics? Its secrets are kept.`,
-        initialValue: false,
-      });
-      if (p.isCancel(overwrite) || !overwrite) exitCancelled();
+      const replace = await askYesNo(
+        `A worker named ${settings.workerName} already exists in this account. Replace its code with Flarelytics? Its secrets are kept.`,
+        false,
+      );
+      if (!replace) exitCancelled();
+    }
+    if (state.kind === 'update' && !existingSecrets) {
+      const recreate = await askYesNo(
+        `This project's worker ${settings.workerName} was not found in account ${settings.accountId}. ` +
+          'Create it again with a new API key? The old key will not work.',
+        false,
+      );
+      if (!recreate) exitCancelled();
+    }
+    if (state.kind === 'update') {
+      const deployed = await deployedWorkerVersion(state.record, fetch);
+      if (deployed && compareVersions(bundledVersion, deployed) < 0) {
+        const downgrade = await askYesNo(
+          `The deployed worker is ${deployed}, newer than the ${bundledVersion} this CLI ships. Downgrade it?`,
+          false,
+        );
+        if (!downgrade) exitCancelled();
+      }
     }
 
-    const missing = REQUIRED_SECRETS.filter((name) => !(existingSecrets ?? []).includes(name));
+    // A worker without VISITOR_SALT hashes visitors with QUERY_API_KEY. Adding
+    // a salt changes every visitor hash from now on, splitting today's counts.
+    const skip: string[] = [];
+    if (existingSecrets && existingSecrets.includes('QUERY_API_KEY') && !existingSecrets.includes('VISITOR_SALT')) {
+      const addSalt = await askYesNo(
+        'This worker has no VISITOR_SALT and hashes visitors with its API key. Add a dedicated salt? ' +
+          "Unique-visitor counts restart from now (today's are split).",
+        false,
+      );
+      if (!addSalt) skip.push('VISITOR_SALT');
+    }
+
+    const missing = REQUIRED_SECRETS.filter((name) => !(existingSecrets ?? []).includes(name) && !skip.includes(name));
     const apiToken = missing.includes('CF_API_TOKEN') ? await askApiToken(settings.accountId) : undefined;
-    const secrets = secretsToUpload(existingSecrets ?? [], { accountId: settings.accountId, apiToken });
+    const secrets = secretsToUpload(existingSecrets ?? [], { accountId: settings.accountId, apiToken, skip });
+    // Origins are normalized by parseOrigins, so this cannot throw after the deploy.
+    const site = new URL(settings.allowedOrigins[0]).hostname;
 
     if (state.kind === 'new') {
       const kvTitles = kvBindings(base).map((b) => kvNamespaceTitle(settings.workerName, b));
       p.note(
         [
-          `Worker            ${settings.workerName}`,
+          `Worker            ${settings.workerName} (worker ${bundledVersion})`,
           `KV namespaces     ${kvTitles.join(', ')} (created unless they exist)`,
           `Analytics Engine  ${settings.datasetName} + ${base.analytics_engine_datasets.length - 1} pilot datasets (created on first write)`,
-          `Secrets           ${Object.keys(secrets).join(', ')}`,
+          `Secrets           ${Object.keys(secrets).join(', ') || 'none'}`,
           `Project files     ${projectDir}`,
         ].join('\n'),
         'This creates in your Cloudflare account',
       );
-      const go = await p.confirm({ message: 'Create and deploy?' });
-      if (p.isCancel(go) || !go) exitCancelled();
+      if (!(await askYesNo('Create and deploy?', true))) exitCancelled();
     }
+
+    // From here on the key may be stored on the worker: show it however we exit.
+    const apiKey = secrets.QUERY_API_KEY;
+    if (apiKey) guard.holdApiKey(apiKey);
 
     s.start('Deploying');
     const result = await runDeploy(
@@ -255,6 +289,8 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
         fetch,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         workerBundle: WORKER_BUNDLE,
+        workerVersion: bundledVersion,
+        guard,
         onStep: (message) => s.message(message),
       },
     );
@@ -263,8 +299,8 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
     const url = result.url;
     if (!url) {
       p.log.warn(
-        'Wrangler did not print a workers.dev URL, so /health was not checked. Enable the workers.dev route ' +
-          'or add a custom domain under [[routes]] in wrangler.toml and run create-flarelytics again.',
+        'Wrangler did not print a workers.dev URL, so /health was not checked. Register a workers.dev subdomain ' +
+          'in the Cloudflare dashboard (Workers & Pages), or add a custom domain under [[routes]] in wrangler.toml, then run create-flarelytics again.',
       );
     } else if (result.health?.ok) {
       p.log.success(`Health check passed: ${url}/health`);
@@ -276,8 +312,6 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
     }
 
     const workerUrl = url ?? 'https://<your-worker-url>';
-    const site = new URL(settings.allowedOrigins[0]).hostname;
-    const apiKey = secrets.QUERY_API_KEY;
     const lines = [
       `${pc.bold('Worker URL')}  ${workerUrl}`,
       apiKey
@@ -296,6 +330,7 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
       `Or try queries in the browser: ${pc.cyan('https://flarelytics.dev/docs/playground')}`,
     ];
     p.note(lines.join('\n'), 'Flarelytics is live');
+    guard.apiKeyShown();
     p.outro(`Project: ${projectDir}. Run create-flarelytics there again to update.`);
   } catch (err) {
     s.stop('Stopped');

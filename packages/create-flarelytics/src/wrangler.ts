@@ -1,12 +1,26 @@
 /**
- * Every Cloudflare change the CLI makes goes through wrangler, run as
- * `npx wrangler@4 ...`. The commands are built here; running them is the
- * injected CommandRunner's job, so tests replace the process boundary only.
+ * Every Cloudflare change the CLI makes goes through wrangler. The commands
+ * are built here; running them is the injected CommandRunner's job, so tests
+ * replace the process boundary only.
+ *
+ * Two rules keep wrangler from acting on the wrong project:
+ *  - Project commands (deploy) name the generated config with --config, so
+ *    wrangler never walks up to a parent directory's wrangler.toml/json/jsonc.
+ *  - Account commands (whoami, kv, secret list) run in an empty temporary
+ *    directory with CLOUDFLARE_ACCOUNT_ID set, so no config file is found and
+ *    no other config's account_id applies.
  */
 import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 
-/** The wrangler major the generated wrangler.toml is written for. */
-export const WRANGLER_SPEC = 'wrangler@4';
+/**
+ * The exact wrangler the CLI runs. Bump deliberately: the generated config and
+ * the flags used here (`whoami --json`, `deploy --secrets-file` from 4.74.0)
+ * are tested against this version, which is also this package's devDependency.
+ */
+export const WRANGLER_VERSION = '4.173.1';
 
 export interface CommandResult {
   code: number;
@@ -15,6 +29,7 @@ export interface CommandResult {
 }
 
 export interface RunOptions {
+  /** Working directory. Omit for account commands: they run in an empty directory. */
   cwd?: string;
   /** Account every call acts on (CLOUDFLARE_ACCOUNT_ID). */
   accountId?: string;
@@ -25,16 +40,79 @@ export interface RunOptions {
 /** Runs `wrangler <args>` and resolves with its exit code and output; never rejects on a non-zero exit. */
 export type CommandRunner = (args: string[], options?: RunOptions) => Promise<CommandResult>;
 
+export interface SpawnSpec {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+}
+
+/**
+ * npm's CLI script, run with this Node binary so no shell is involved (a
+ * shell would re-split arguments on Windows, where npx is a .cmd shim).
+ * Prefers the npm that launched us (`npm create`, `npx`), then the npm
+ * installed next to Node. Null when neither is found.
+ */
+export function findNpmCli(env: NodeJS.ProcessEnv = process.env, execPath = process.execPath): string | null {
+  const candidates: string[] = [];
+  const launcher = env.npm_execpath;
+  if (launcher && /^np[mx]-cli\.js$/.test(basename(launcher))) candidates.push(join(dirname(launcher), 'npm-cli.js'));
+  const nodeDir = dirname(execPath);
+  candidates.push(join(nodeDir, 'node_modules/npm/bin/npm-cli.js')); // Windows layout
+  candidates.push(join(nodeDir, '../lib/node_modules/npm/bin/npm-cli.js')); // Unix layout
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+let accountScopeDir: string | undefined;
+
+/** An empty directory for account commands, removed when the process exits. */
+function emptyWorkingDir(): string {
+  if (!accountScopeDir) {
+    const dir = mkdtempSync(join(tmpdir(), 'flarelytics-wrangler-'));
+    accountScopeDir = dir;
+    process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+  }
+  return accountScopeDir;
+}
+
+export function wranglerSpawnSpec(
+  args: string[],
+  options: RunOptions,
+  context: { npmCli: string | null; emptyDir: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; execPath: string },
+): SpawnSpec {
+  const npmArgs = ['exec', '--yes', `--package=wrangler@${WRANGLER_VERSION}`, '--', 'wrangler', ...args];
+  const env = { ...context.env };
+  if (options.accountId) env.CLOUDFLARE_ACCOUNT_ID = options.accountId;
+  // The CLI parses captured output; wrangler's banner and tips are noise there.
+  if (!options.interactive) env.WRANGLER_HIDE_BANNER = 'true';
+  const cwd = options.cwd ?? context.emptyDir;
+  if (context.npmCli) return { command: context.execPath, args: [context.npmCli, ...npmArgs], cwd, env };
+  // Without npm's script, only a platform that runs `npm` without a shell will do.
+  if (context.platform === 'win32') {
+    throw new Error('Could not find npm next to Node.js. Run create-flarelytics through `npm create flarelytics` or `npx`.');
+  }
+  return { command: 'npm', args: npmArgs, cwd, env };
+}
+
 export const runWrangler: CommandRunner = (args, options = {}) =>
   new Promise((resolve) => {
-    const env = { ...process.env };
-    if (options.accountId) env.CLOUDFLARE_ACCOUNT_ID = options.accountId;
-    const child = spawn('npx', ['--yes', WRANGLER_SPEC, ...args], {
-      cwd: options.cwd,
-      env,
+    let spec: SpawnSpec;
+    try {
+      spec = wranglerSpawnSpec(args, options, {
+        npmCli: findNpmCli(),
+        emptyDir: emptyWorkingDir(),
+        env: process.env,
+        platform: process.platform,
+        execPath: process.execPath,
+      });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: (err as Error).message });
+      return;
+    }
+    const child = spawn(spec.command, spec.args, {
+      cwd: spec.cwd,
+      env: spec.env,
       stdio: options.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
-      // npx is a .cmd shim on Windows, which spawn only runs through a shell.
-      shell: process.platform === 'win32',
     });
     let stdout = '';
     let stderr = '';
@@ -53,14 +131,19 @@ export class WranglerError extends Error {
 
 /**
  * The JSON document in a command's stdout. npm or wrangler may print notices
- * around it, so parse from the first opening bracket to the matching last one.
+ * around it (some with brackets, like "[WARNING]"), so try each opening
+ * bracket up to the last closing one until a slice parses.
  */
 function parseJsonOutput<T>(stdout: string, open: '[' | '{'): T {
-  const close = open === '[' ? ']' : '}';
-  const start = stdout.indexOf(open);
-  const end = stdout.lastIndexOf(close);
-  if (start === -1 || end < start) throw new SyntaxError('no JSON in wrangler output');
-  return JSON.parse(stdout.slice(start, end + 1)) as T;
+  const end = stdout.lastIndexOf(open === '[' ? ']' : '}');
+  for (let start = stdout.indexOf(open); start !== -1 && start < end; start = stdout.indexOf(open, start + 1)) {
+    try {
+      return JSON.parse(stdout.slice(start, end + 1)) as T;
+    } catch {
+      // Not the document yet: try the next bracket.
+    }
+  }
+  throw new SyntaxError('no JSON in wrangler output');
 }
 
 export interface Account {
@@ -113,30 +196,45 @@ export async function createKvNamespace(run: CommandRunner, accountId: string, t
   return match[1];
 }
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Wrangler's own "no such worker" answer: its `Worker "<name>" not found.`
+ * message or Cloudflare API codes 10007/10090. Anything else (an npm 404 for
+ * the wrangler package, a network error, auth) is a failure, not a missing worker.
+ */
+export function isWorkerNotFound(result: CommandResult, workerName: string): boolean {
+  const output = result.stderr + result.stdout;
+  return (
+    new RegExp(`Worker "${escapeRegExp(workerName)}"[^\\n]* not found\\.`).test(output) ||
+    /\[code: 100(07|90)\]/.test(output)
+  );
+}
+
 /** Secret names set on the worker, or null when no worker of that name exists yet. */
 export async function listSecrets(run: CommandRunner, accountId: string, workerName: string): Promise<string[] | null> {
   const result = await run(['secret', 'list', '--name', workerName, '--format', 'json'], { accountId });
   if (result.code !== 0) {
-    if (/not found|10007/i.test(result.stderr + result.stdout)) return null;
+    if (isWorkerNotFound(result, workerName)) return null;
     throw new WranglerError(`Listing secrets of ${workerName}`, result);
   }
   return parseJsonOutput<Array<{ name: string }>>(result.stdout, '[').map((s) => s.name);
 }
 
 /**
- * Deploys the project in `cwd`. Secrets in `secretsFile` upload with the same
- * version, so the worker never serves traffic without them. Secrets already
- * on the worker are kept either way.
+ * Deploys the project whose config is `configPath`. Secrets in `secretsFile`
+ * upload with the same version, so the worker never serves traffic without
+ * them. Secrets already on the worker are kept either way.
  */
 export async function deploy(
   run: CommandRunner,
-  cwd: string,
+  configPath: string,
   accountId: string,
   secretsFile?: string,
 ): Promise<{ url?: string }> {
-  const args = ['deploy'];
+  const args = ['deploy', '--config', configPath];
   if (secretsFile) args.push('--secrets-file', secretsFile);
-  const result = await run(args, { cwd, accountId });
+  const result = await run(args, { cwd: dirname(configPath), accountId });
   if (result.code !== 0) throw new WranglerError('Deploy', result);
   const url = (result.stdout + result.stderr).match(/https:\/\/[A-Za-z0-9.-]+\.workers\.dev/)?.[0];
   return { url };

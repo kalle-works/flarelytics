@@ -2,7 +2,11 @@
   "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
+    // The CLI bundles the worker's sources (listed as inputs) and the tracker
+    // build they import. It does not need the worker's own build (a wrangler
+    // dry-run that needs a wrangler.toml), so this replaces ^build.
     "build": {
+      "dependsOn": ["@flarelytics/tracker#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/worker/src/**",
@@ -10,14 +14,16 @@
         "$TURBO_ROOT$/packages/worker/wrangler.toml.example"
       ]
     },
+    "typecheck": {
+      "dependsOn": []
+    },
     "test": {
       "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/worker/src/**",
         "$TURBO_ROOT$/packages/worker/package.json",
-        "$TURBO_ROOT$/packages/worker/wrangler.toml.example",
-        "$TURBO_ROOT$/packages/worker/setup.sh"
+        "$TURBO_ROOT$/packages/worker/wrangler.toml.example"
       ]
     }
   }

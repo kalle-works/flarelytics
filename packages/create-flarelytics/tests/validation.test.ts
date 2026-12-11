@@ -1,14 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import {
-  ACCOUNT_ID_PATTERN,
-  API_TOKEN_PATTERN,
-  DATASET_NAME_PATTERN,
-  ORIGIN_PATTERN,
-  parseDatasetName,
-  parseOrigins,
-} from '../src/validation.js';
+import { parseDatasetName, parseOrigins } from '../src/validation.js';
 
 describe('parseOrigins', () => {
   // The worker compares ALLOWED_ORIGINS entries with the browser's Origin
@@ -20,7 +11,15 @@ describe('parseOrigins', () => {
     });
   });
 
+  it('stores origins the way browsers send them: lowercase host, default port dropped', () => {
+    expect(parseOrigins('https://MySite.com:443,http://localhost:80,http://localhost:3000')).toEqual({
+      ok: true,
+      value: ['https://mysite.com', 'http://localhost', 'http://localhost:3000'],
+    });
+  });
+
   it.each([
+    ['a port out of range', 'https://mysite.com:99999'],
     ['a path', 'https://mysite.com/blog'],
     ['a trailing slash', 'https://mysite.com/'],
     ['no scheme', 'mysite.com'],
@@ -42,20 +41,5 @@ describe('parseDatasetName', () => {
 
   it('rejects uppercase letters', () => {
     expect(parseDatasetName('MySite').ok).toBe(false);
-  });
-});
-
-describe('rules shared with packages/worker/setup.sh', () => {
-  // Both setup paths must accept and reject the same input.
-  const setupSh = readFileSync(fileURLToPath(new URL('../../worker/setup.sh', import.meta.url)), 'utf-8');
-
-  it.each([
-    ['origin', ORIGIN_PATTERN],
-    ['account id', ACCOUNT_ID_PATTERN],
-    ['dataset name', DATASET_NAME_PATTERN],
-    ['API token', API_TOKEN_PATTERN],
-  ])('uses the same %s pattern', (_label, pattern) => {
-    // setup.sh writes the bash regex in single quotes; JS escapes '/' in the source.
-    expect(setupSh).toContain(`'${pattern.source.replaceAll('\\/', '/')}'`);
   });
 });

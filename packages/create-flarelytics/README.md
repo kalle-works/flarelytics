@@ -14,7 +14,7 @@ The package ships a prebuilt copy of the Flarelytics worker. Every CLI version d
 - A Cloudflare account with Workers enabled and a `workers.dev` subdomain
 - A Cloudflare API token with **Account > Account Analytics > Read**, created at <https://dash.cloudflare.com/profile/api-tokens>. The worker uses it to query your data.
 
-Wrangler runs through `npx`, so you don't need to install it. If you aren't logged in, the CLI offers to run `wrangler login`.
+You don't need to install wrangler. The CLI runs a pinned wrangler version through `npm exec`, and offers to run `wrangler login` if you aren't logged in.
 
 ## What it asks
 
@@ -37,8 +37,9 @@ On your disk, a project directory with:
 
 - `wrangler.toml`, with the same bindings as the worker's `wrangler.toml.example`
 - `worker/index.js`, the prebuilt worker, deployed as is (`no_bundle = true`)
+- `deployment.json`, the deployed worker version and URL
 
-The CLI uploads the secrets in the same deploy as the code, then checks `GET /health`. At the end it prints the tracker snippet and the API key. This is the only time the key is shown.
+The CLI uploads the secrets in the same deploy as the code, then checks `GET /health`. At the end it prints the tracker snippet and the API key. The key is not stored anywhere else, so save it. If the run stops after the deploy started, the CLI still prints the key before it exits, because it may already be set on the worker.
 
 SSO is not configured. A self-hosted worker uses the API key (`X-API-Key`).
 
@@ -50,8 +51,8 @@ Run the CLI again with a newer version, pointing at the same directory:
 npm create flarelytics@latest my-analytics
 ```
 
-It swaps in the new `worker/index.js`, rebuilds `wrangler.toml` from the new template and deploys. It keeps your worker name, account, dataset, origins, KV namespace, routes and extra vars. Existing secrets, including your API key, are left alone. The CLI only adds secrets that the new worker needs and your worker doesn't have yet.
+It swaps in the new `worker/index.js`, rebuilds `wrangler.toml` from the new template and deploys. It keeps your worker name, account, dataset, origins, KV namespace, routes, `workers_dev` setting and extra vars. Existing secrets, including your API key, are left alone. The CLI only adds secrets that the new worker needs and your worker doesn't have yet. If the CLI ships an older worker than the one deployed, it asks before downgrading.
 
 To change the allowed origins, edit `ALLOWED_ORIGINS` in `wrangler.toml` and re-run, or run `npx wrangler deploy` in the directory.
 
-You can also deploy from a checkout of the repository instead; see `packages/worker/setup.sh` there.
+From a checkout of the repository, `bash packages/worker/setup.sh` builds this CLI from the checkout and runs it.

@@ -60,6 +60,20 @@ describe('generated wrangler.toml', () => {
     expect(config.vars.ALLOWED_ORIGINS).toBe('https://mysite.com,https://www.mysite.com');
   });
 
+  it('keeps the pilot datasets under the names the worker example uses', () => {
+    const fromExample = base.analytics_engine_datasets.filter((d) => d.binding !== 'ANALYTICS');
+    expect(config.analytics_engine_datasets.filter((d) => d.binding !== 'ANALYTICS')).toEqual(fromExample);
+  });
+
+  // The tracker snippet and the health check use the workers.dev URL; once a
+  // route exists wrangler would otherwise turn it off.
+  it('keeps the workers.dev URL on, also with a custom route', () => {
+    const withRoute = readWithWrangler(
+      renderWranglerToml(base, { ...settings, routes: [{ pattern: 'stats.mysite.com', custom_domain: true }] }),
+    );
+    expect(withRoute.workers_dev).toBe(true);
+  });
+
   it('leaves SSO unconfigured so the worker runs on the API key', () => {
     expect(Object.keys(config.vars).filter((k) => k.startsWith('OIDC_'))).toEqual([]);
   });
@@ -82,8 +96,23 @@ describe('readProjectSettings', () => {
       ...settings,
       extraVars: { PUBLIC_STATS_SITES: 'mysite.com' },
       routes: [{ pattern: 'stats.mysite.com', custom_domain: true }],
+      workersDev: false,
+      previewUrls: false,
     };
-    expect(readProjectSettings(renderWranglerToml(base, custom), base)).toEqual(custom);
+    expect(readProjectSettings(renderWranglerToml(base, custom), base)).toEqual({ ok: true, value: custom });
+  });
+
+  // Values read back go into wrangler arguments and the regenerated file just
+  // like typed input, so a hand-edited file gets the same checks.
+  it.each([
+    ['account_id', /^account_id = .*$/m, 'account_id = "not-an-account"'],
+    ['ALLOWED_ORIGINS', /^ALLOWED_ORIGINS = .*$/m, 'ALLOWED_ORIGINS = "https://mysite.com/path"'],
+    ['kv_namespaces SITE_CONFIG id', /^id = .*$/m, 'id = "x"'],
+  ])('rejects an invalid %s in a generated wrangler.toml', (field, line, replacement) => {
+    const edited = renderWranglerToml(base, settings).replace(line, replacement);
+    const result = readProjectSettings(edited, base);
+    expect(result).toMatchObject({ ok: false });
+    expect(result && !result.ok && result.error).toContain(field);
   });
 
   it('does not claim a wrangler.toml the CLI did not write', () => {

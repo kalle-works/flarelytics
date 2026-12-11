@@ -1,6 +1,6 @@
 {
   "name": "create-flarelytics",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Deploy self-hosted Flarelytics privacy-first analytics to your Cloudflare account",
   "type": "module",
   "bin": {
@@ -9,17 +9,19 @@
   "files": [
     "dist/index.js",
     "dist/worker/index.js",
+    "dist/worker/meta.json",
     "dist/worker/wrangler.toml.example"
   ],
   "scripts": {
     "build": "tsup && node scripts/build-worker.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "vitest run"
+    "prepublishOnly": "turbo run build test --filter=create-flarelytics --force"
   },
   "devDependencies": {
     "@clack/prompts": "^1.9.0",
     "@flarelytics/tracker": "*",
+    "@flarelytics/worker": "*",
     "@types/node": "^25.9.13",
     "esbuild": "^0.28.2",
     "picocolors": "^1.1.1",
@@ -27,7 +29,7 @@
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2",
-    "wrangler": "^4.0.0"
+    "wrangler": "4.173.1"
   },
   "engines": {
     "node": ">=22"

@@ -4,63 +4,100 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unstable_startWorker } from 'wrangler';
+import { bundleWorker, workerVersion } from '../scripts/worker-bundle.mjs';
 import { secretsToUpload } from '../src/deploy.js';
+import { WRANGLER_VERSION } from '../src/wrangler.js';
 import { parseBaseConfig, renderWranglerToml } from '../src/wrangler-config.js';
 
 const packageDir = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(packageDir, 'dist');
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const ACCOUNT = 'abcdef0123456789abcdef0123456789';
+// npm pack and npm exec start npm processes; give them room on a busy runner.
+const NPM_TIMEOUT = 120_000;
 
-/** The workspace's wrangler: hoisted to the repo root, or local to this package. */
+/** The wrangler this package's tests run: hoisted to the repo root, or local to this package. */
 function wranglerBin(): string {
   const local = join(packageDir, 'node_modules/.bin/wrangler');
   return existsSync(local) ? local : join(packageDir, '../../node_modules/.bin/wrangler');
 }
 
 let work: string;
-beforeAll(() => {
+let freshBundle: string;
+beforeAll(async () => {
   if (!existsSync(join(dist, 'index.js')) || !existsSync(join(dist, 'worker/index.js'))) {
     throw new Error('dist/ is missing: run `npm run build` in packages/create-flarelytics first');
   }
   work = mkdtempSync(join(tmpdir(), 'cli-package-'));
-});
+  freshBundle = join(work, 'fresh-worker.js');
+  await bundleWorker(freshBundle);
+}, 60_000);
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
 describe('published package', () => {
-  it('contains the CLI, the prebuilt worker and its config template, and nothing else', () => {
-    const [report] = JSON.parse(
-      execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: packageDir, encoding: 'utf-8' }),
-    ) as Array<{ files: Array<{ path: string }> }>;
-    expect(report.files.map((f) => f.path).sort()).toEqual([
-      'LICENSE',
-      'README.md',
-      'dist/index.js',
-      'dist/worker/index.js',
-      'dist/worker/wrangler.toml.example',
-      'package.json',
-    ]);
+  it(
+    'contains the CLI, the prebuilt worker and its config template, and nothing else',
+    () => {
+      const [report] = JSON.parse(
+        execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: packageDir, encoding: 'utf-8' }),
+      ) as Array<{ files: Array<{ path: string }> }>;
+      expect(report.files.map((f) => f.path).sort()).toEqual([
+        'LICENSE',
+        'README.md',
+        'dist/index.js',
+        'dist/worker/index.js',
+        'dist/worker/meta.json',
+        'dist/worker/wrangler.toml.example',
+        'package.json',
+      ]);
+    },
+    NPM_TIMEOUT,
+  );
+
+  it(
+    'runs --help from the packed tarball through its bin, as `npm create flarelytics` does',
+    () => {
+      const [{ filename }] = JSON.parse(
+        execFileSync(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', work], {
+          cwd: packageDir,
+          encoding: 'utf-8',
+        }),
+      ) as Array<{ filename: string }>;
+      const runDir = join(work, 'run');
+      mkdirSync(runDir);
+      // Under `npm test` PATH holds the workspace's node_modules/.bin, which
+      // links create-flarelytics to this checkout; drop it so only the
+      // tarball's bin can answer.
+      const PATH = (process.env.PATH ?? '')
+        .split(delimiter)
+        .filter((entry) => !entry.includes(`node_modules${sep}.bin`))
+        .join(delimiter);
+      const output = execFileSync(
+        npm,
+        ['exec', '--yes', '--offline', `--package=${join(work, filename)}`, '--', 'create-flarelytics', '--help'],
+        { cwd: runDir, encoding: 'utf-8', env: { ...process.env, PATH } },
+      );
+      expect(output).toContain('deploys a self-hosted Flarelytics worker');
+    },
+    NPM_TIMEOUT,
+  );
+
+  // A stale dist/ would publish an older worker than the source it claims.
+  it('ships the worker as it is in packages/worker now, with its version', () => {
+    expect(readFileSync(join(dist, 'worker/index.js'), 'utf-8')).toBe(readFileSync(freshBundle, 'utf-8'));
+    expect(JSON.parse(readFileSync(join(dist, 'worker/meta.json'), 'utf-8'))).toEqual({ workerVersion: workerVersion() });
   });
 
-  it('runs --help from the packed tarball through its bin, as `npm create flarelytics` does', () => {
-    const [{ filename }] = JSON.parse(
-      execFileSync(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', work], {
-        cwd: packageDir,
-        encoding: 'utf-8',
-      }),
-    ) as Array<{ filename: string }>;
-    const runDir = join(work, 'run');
-    mkdirSync(runDir);
-    const output = execFileSync(
-      npm,
-      ['exec', '--yes', '--offline', `--package=${join(work, filename)}`, '--', 'create-flarelytics', '--help'],
-      { cwd: runDir, encoding: 'utf-8' },
-    );
-    expect(output).toContain('deploys a self-hosted Flarelytics worker');
+  // The flags the CLI passes are tested here against the installed wrangler,
+  // so it must be the version the CLI runs for users.
+  it('tests against the wrangler version the CLI runs', () => {
+    const require = createRequire(join(packageDir, 'package.json'));
+    expect(require('wrangler/package.json').version).toBe(WRANGLER_VERSION);
   });
 });
 
@@ -69,7 +106,7 @@ describe('generated project', () => {
   beforeAll(() => {
     projectDir = join(work, 'project');
     mkdirSync(join(projectDir, 'worker'), { recursive: true });
-    copyFileSync(join(dist, 'worker/index.js'), join(projectDir, 'worker/index.js'));
+    copyFileSync(freshBundle, join(projectDir, 'worker/index.js'));
     const base = parseBaseConfig(readFileSync(join(dist, 'worker/wrangler.toml.example'), 'utf-8'));
     writeFileSync(
       join(projectDir, 'wrangler.toml'),
@@ -83,15 +120,19 @@ describe('generated project', () => {
     );
   });
 
-  it('uploads the prebuilt worker byte for byte on `wrangler deploy`', () => {
-    const outDir = join(work, 'out');
-    execFileSync(wranglerBin(), ['deploy', '--dry-run', '--outdir', outDir], {
-      cwd: projectDir,
-      encoding: 'utf-8',
-      env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
-    });
-    expect(readFileSync(join(outDir, 'index.js'), 'utf-8')).toBe(readFileSync(join(dist, 'worker/index.js'), 'utf-8'));
-  });
+  it(
+    'uploads the prebuilt worker byte for byte on `wrangler deploy`',
+    () => {
+      const outDir = join(work, 'out');
+      execFileSync(wranglerBin(), ['deploy', '--dry-run', '--outdir', outDir, '--config', join(projectDir, 'wrangler.toml')], {
+        cwd: projectDir,
+        encoding: 'utf-8',
+        env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
+      });
+      expect(readFileSync(join(outDir, 'index.js'), 'utf-8')).toBe(readFileSync(freshBundle, 'utf-8'));
+    },
+    NPM_TIMEOUT,
+  );
 
   // Runs the bundle in workerd with the generated config and the secrets the
   // CLI uploads to a new worker: the same state /health is checked in after a
