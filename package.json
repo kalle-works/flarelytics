@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "turbo": "^2.4.0",
-    "typescript": "^5.8.0"
+    "typescript": "^7.0.2"
   },
   "packageManager": "npm@10.9.3",
   "engines": {
