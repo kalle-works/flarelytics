@@ -27,10 +27,17 @@ print_step() {
   echo ">> $1"
 }
 
-# Escape a value for use in the replacement half of a sed s||| expression.
-sed_escape() {
-  printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+# Inputs end up inside TOML strings and sed expressions, so they are validated
+# against a strict pattern and rejected, never escaped.
+require_match() {
+  local label="$1" value="$2" pattern="$3" message="$4"
+  if [[ ! "$value" =~ $pattern ]]; then
+    echo "ERROR: invalid $label: $message"
+    exit 1
+  fi
 }
+
+ORIGIN_PATTERN='^https?://[A-Za-z0-9.-]+(:[0-9]+)?$'
 
 # -------------------------------------------------------
 # 1. Check prerequisites
@@ -59,6 +66,12 @@ if ! npx wrangler --version &>/dev/null; then
 fi
 echo "  ok  wrangler (via npx)"
 
+if ! npx wrangler whoami &>/dev/null; then
+  echo "ERROR: wrangler is not logged in to Cloudflare. Run 'npx wrangler login' and re-run."
+  exit 1
+fi
+echo "  ok  wrangler login"
+
 if [[ ! -f "$EXAMPLE_FILE" ]]; then
   echo "ERROR: wrangler.toml.example not found at $EXAMPLE_FILE"
   exit 1
@@ -86,10 +99,7 @@ echo "  dash.cloudflare.com -> any zone -> Overview sidebar"
 echo ""
 read -r -p "  Cloudflare Account ID: " CF_ACCOUNT_ID
 
-if [[ -z "$CF_ACCOUNT_ID" ]]; then
-  echo "ERROR: Account ID is required."
-  exit 1
-fi
+require_match "Account ID" "$CF_ACCOUNT_ID" '^[0-9a-f]{32}$' "expected 32 lowercase hex characters."
 
 echo ""
 echo "  Comma-separated list of origins that will send events."
@@ -101,6 +111,11 @@ if [[ -z "$ALLOWED_ORIGINS" ]]; then
   echo "ERROR: At least one allowed origin is required."
   exit 1
 fi
+IFS=',' read -r -a ORIGIN_LIST <<< "$ALLOWED_ORIGINS"
+for origin in "${ORIGIN_LIST[@]}"; do
+  require_match "allowed origin '$origin'" "$origin" "$ORIGIN_PATTERN" \
+    "use comma-separated http(s) origins without spaces, paths or quotes, e.g. https://mysite.com,http://localhost:3000."
+done
 
 echo ""
 echo "  Name of the Analytics Engine dataset the worker writes to."
@@ -108,6 +123,7 @@ echo "  Press Enter to accept the default."
 echo ""
 read -r -p "  Dataset name [flarelytics]: " DATASET_NAME
 DATASET_NAME="${DATASET_NAME:-flarelytics}"
+require_match "dataset name" "$DATASET_NAME" '^[a-z0-9-]+$' "use only lowercase letters, digits and hyphens."
 
 echo ""
 echo "  A Cloudflare API token is needed so the worker can query Analytics Engine."
@@ -117,10 +133,7 @@ echo ""
 read -r -s -p "  CF_API_TOKEN (input hidden): " CF_API_TOKEN
 echo ""
 
-if [[ -z "$CF_API_TOKEN" ]]; then
-  echo "ERROR: CF_API_TOKEN is required."
-  exit 1
-fi
+require_match "CF_API_TOKEN" "$CF_API_TOKEN" '^[A-Za-z0-9_-]+$' "a Cloudflare API token contains only letters, digits, '_' and '-'."
 
 # -------------------------------------------------------
 # 3. Generate wrangler.toml
@@ -129,10 +142,10 @@ fi
 print_header "Generating wrangler.toml"
 
 sed \
-  -e "s|^account_id = .*|account_id = \"$(sed_escape "$CF_ACCOUNT_ID")\"|" \
-  -e "s|^dataset = \"flarelytics\"|dataset = \"$(sed_escape "$DATASET_NAME")\"|" \
-  -e "s|^ALLOWED_ORIGINS = .*|ALLOWED_ORIGINS = \"$(sed_escape "$ALLOWED_ORIGINS")\"|" \
-  -e "s|^DATASET_NAME = .*|DATASET_NAME = \"$(sed_escape "$DATASET_NAME")\"|" \
+  -e "s|^account_id = .*|account_id = \"$CF_ACCOUNT_ID\"|" \
+  -e "s|^dataset = \"flarelytics\"|dataset = \"$DATASET_NAME\"|" \
+  -e "s|^ALLOWED_ORIGINS = .*|ALLOWED_ORIGINS = \"$ALLOWED_ORIGINS\"|" \
+  -e "s|^DATASET_NAME = .*|DATASET_NAME = \"$DATASET_NAME\"|" \
   "$EXAMPLE_FILE" > "$OUTPUT_FILE"
 
 echo "  Written: $OUTPUT_FILE"
@@ -145,13 +158,28 @@ print_header "Creating KV namespace"
 
 cd "$SCRIPT_DIR"
 
-KV_OUTPUT="$(npx wrangler kv namespace create SITE_CONFIG)"
-echo "$KV_OUTPUT"
+# Wrangler titles the namespace "<worker name>-SITE_CONFIG". Reuse an existing
+# one so a re-run after a partial failure does not die on "already exists".
+WORKER_NAME="$(sed -n 's/^name = "\(.*\)"/\1/p' "$OUTPUT_FILE" | head -1)"
+KV_TITLE="${WORKER_NAME}-SITE_CONFIG"
 
-# Wrangler prints the binding snippet with `id = "<32 hex chars>"` (or the JSON
-# form `"id": "..."`); match the id field so an account id elsewhere in the
-# output cannot be picked up.
-KV_ID="$(printf '%s\n' "$KV_OUTPUT" | grep -oE '"?id"?[[:space:]]*[=:][[:space:]]*"[0-9a-f]{32}"' | grep -oE '[0-9a-f]{32}' | head -1 || true)"
+KV_LIST="$(npx wrangler kv namespace list)"
+KV_ID="$(printf '%s' "$KV_LIST" | KV_TITLE="$KV_TITLE" node -e '
+  const list = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const hit = list.find((ns) => ns.title === process.env.KV_TITLE);
+  if (hit) process.stdout.write(hit.id);
+')"
+
+if [[ -n "$KV_ID" ]]; then
+  echo "  Reusing existing namespace $KV_TITLE ($KV_ID)."
+else
+  KV_OUTPUT="$(npx wrangler kv namespace create SITE_CONFIG)"
+  echo "$KV_OUTPUT"
+  # Wrangler prints the binding snippet with `id = "<32 hex chars>"` (or the JSON
+  # form `"id": "..."`); match the id field so an account id elsewhere in the
+  # output cannot be picked up.
+  KV_ID="$(printf '%s\n' "$KV_OUTPUT" | grep -oE '"?id"?[[:space:]]*[=:][[:space:]]*"[0-9a-f]{32}"' | grep -oE '[0-9a-f]{32}' | head -1 || true)"
+fi
 if [[ -z "$KV_ID" ]]; then
   echo "ERROR: could not read the KV namespace id from the output above."
   echo "Set the id under [[kv_namespaces]] in $OUTPUT_FILE and run 'npm run deploy'."
@@ -177,7 +205,11 @@ npm --prefix "$SCRIPT_DIR/../tracker" run build
 
 print_header "Deploying worker"
 
-DEPLOY_OUTPUT="$(npx wrangler deploy 2>&1)"
+DEPLOY_OUTPUT="$(npx wrangler deploy 2>&1)" || {
+  echo "$DEPLOY_OUTPUT" >&2
+  echo "ERROR: wrangler deploy failed (output above)." >&2
+  exit 1
+}
 echo "$DEPLOY_OUTPUT"
 
 WORKER_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' | head -1 || true)"
