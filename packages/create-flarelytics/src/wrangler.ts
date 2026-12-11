@@ -3,17 +3,26 @@
  * are built here; running them is the injected CommandRunner's job, so tests
  * replace the process boundary only.
  *
+ * Wrangler runs as `npm exec --workspaces=false --package=wrangler@<pin>`.
+ * `--workspaces=false` keeps npm from switching to an enclosing workspace
+ * package's folder (and its .env) and from accepting a hoisted wrangler of
+ * another version.
+ *
  * Two rules keep wrangler from acting on the wrong project:
  *  - Project commands (deploy) name the generated config with --config, so
  *    wrangler never walks up to a parent directory's wrangler.toml/json/jsonc.
- *  - Account commands (whoami, kv, secret list) run in an empty temporary
- *    directory with CLOUDFLARE_ACCOUNT_ID set, so no config file is found and
- *    no other config's account_id applies.
+ *  - Account commands (whoami, kv, secret list) run in a private scope
+ *    directory under the user's cache folder, never in /tmp where anyone can
+ *    plant a package.json, .npmrc or node_modules. It holds an empty
+ *    package.json, which stops npm's search for a project root, and an empty
+ *    wrangler.toml passed with --config, which stops wrangler's search for a
+ *    config. CLOUDFLARE_ACCOUNT_ID picks the account.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { trackChild } from './children.js';
 
 /**
  * The exact wrangler the CLI runs. Bump deliberately: the generated config and
@@ -29,7 +38,7 @@ export interface CommandResult {
 }
 
 export interface RunOptions {
-  /** Working directory. Omit for account commands: they run in an empty directory. */
+  /** Project directory. Omit for account commands: they run in the scope directory. */
   cwd?: string;
   /** Account every call acts on (CLOUDFLARE_ACCOUNT_ID). */
   accountId?: string;
@@ -63,29 +72,58 @@ export function findNpmCli(env: NodeJS.ProcessEnv = process.env, execPath = proc
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
-let accountScopeDir: string | undefined;
+/** The user's own cache folder; never a shared, world-writable location. */
+export function userCacheRoot(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string {
+  if (platform === 'win32') return env.LOCALAPPDATA || join(home, 'AppData', 'Local');
+  return env.XDG_CACHE_HOME || join(home, '.cache');
+}
 
-/** An empty directory for account commands, removed when the process exits. */
-function emptyWorkingDir(): string {
-  if (!accountScopeDir) {
-    const dir = mkdtempSync(join(tmpdir(), 'flarelytics-wrangler-'));
-    accountScopeDir = dir;
+/** Creates a fresh scope directory for account commands under `root`. */
+export function createScopeDir(root: string): string {
+  const parent = join(root, 'create-flarelytics');
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(parent, 'wrangler-'));
+  writeFileSync(join(dir, 'package.json'), '{ "private": true }\n');
+  writeFileSync(join(dir, 'wrangler.toml'), '# Intentionally empty: stops wrangler searching parent directories.\n');
+  return dir;
+}
+
+let scopeDir: string | undefined;
+
+/** This run's scope directory, removed when the process exits. */
+function accountScopeDir(): string {
+  if (!scopeDir) {
+    const dir = createScopeDir(userCacheRoot());
+    scopeDir = dir;
     process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
   }
-  return accountScopeDir;
+  return scopeDir;
 }
 
 export function wranglerSpawnSpec(
   args: string[],
   options: RunOptions,
-  context: { npmCli: string | null; emptyDir: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; execPath: string },
+  context: { npmCli: string | null; scopeDir: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; execPath: string },
 ): SpawnSpec {
-  const npmArgs = ['exec', '--yes', `--package=wrangler@${WRANGLER_VERSION}`, '--', 'wrangler', ...args];
+  const wranglerArgs = options.cwd ? args : [...args, '--config', join(context.scopeDir, 'wrangler.toml')];
+  const npmArgs = [
+    'exec',
+    '--yes',
+    '--workspaces=false',
+    `--package=wrangler@${WRANGLER_VERSION}`,
+    '--',
+    'wrangler',
+    ...wranglerArgs,
+  ];
   const env = { ...context.env };
   if (options.accountId) env.CLOUDFLARE_ACCOUNT_ID = options.accountId;
   // The CLI parses captured output; wrangler's banner and tips are noise there.
   if (!options.interactive) env.WRANGLER_HIDE_BANNER = 'true';
-  const cwd = options.cwd ?? context.emptyDir;
+  const cwd = options.cwd ?? context.scopeDir;
   if (context.npmCli) return { command: context.execPath, args: [context.npmCli, ...npmArgs], cwd, env };
   // Without npm's script, only a platform that runs `npm` without a shell will do.
   if (context.platform === 'win32') {
@@ -100,7 +138,7 @@ export const runWrangler: CommandRunner = (args, options = {}) =>
     try {
       spec = wranglerSpawnSpec(args, options, {
         npmCli: findNpmCli(),
-        emptyDir: emptyWorkingDir(),
+        scopeDir: accountScopeDir(),
         env: process.env,
         platform: process.platform,
         execPath: process.execPath,
@@ -114,6 +152,7 @@ export const runWrangler: CommandRunner = (args, options = {}) =>
       env: spec.env,
       stdio: options.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
     });
+    trackChild(child);
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (d) => (stdout += d));

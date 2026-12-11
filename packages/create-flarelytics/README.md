@@ -38,8 +38,11 @@ On your disk, a project directory with:
 - `wrangler.toml`, with the same bindings as the worker's `wrangler.toml.example`
 - `worker/index.js`, the prebuilt worker, deployed as is (`no_bundle = true`)
 - `deployment.json`, the deployed worker version and URL
+- `package.json`, an empty private package. It stops npm from picking up a `package.json`, `.npmrc` or `node_modules` from a parent directory.
 
-The CLI uploads the secrets in the same deploy as the code, then checks `GET /health`. At the end it prints the tracker snippet and the API key. The key is not stored anywhere else, so save it. If the run stops after the deploy started, the CLI still prints the key before it exits, because it may already be set on the worker.
+The CLI uploads the secrets in the same deploy as the code, then checks `GET /health`. At the end it prints the tracker snippet and the API key. You see the key only this once, and after that it isn't stored anywhere, so save it.
+
+Until that final print, the CLI also keeps the new key in `pending-api-key` in the project directory, and only you can read the file. If the run stops once the upload has started (an error, Ctrl-C, a closed terminal), the CLI prints the key before it exits. Run the CLI again in the same directory and it shows the key one more time, then deletes the file.
 
 SSO is not configured. A self-hosted worker uses the API key (`X-API-Key`).
 

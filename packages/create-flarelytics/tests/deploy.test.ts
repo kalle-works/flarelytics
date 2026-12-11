@@ -3,7 +3,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REQUIRED_SECRETS, checkHealth, runDeploy, secretsToUpload, type DeployInput } from '../src/deploy.js';
+import {
+  PENDING_API_KEY,
+  REQUIRED_SECRETS,
+  checkHealth,
+  runDeploy,
+  secretsToUpload,
+  type DeployInput,
+} from '../src/deploy.js';
+import { ExitGuard } from '../src/exit-guard.js';
 import { parseBaseConfig } from '../src/wrangler-config.js';
 import type { CommandResult, CommandRunner, RunOptions } from '../src/wrangler.js';
 
@@ -23,22 +31,36 @@ interface Call {
   secretsFile?: string;
   secretsMode?: number;
   secrets?: Record<string, string>;
+  /** The saved API key file as wrangler ran: content and mode, if it existed. */
+  pendingKey?: { content: string; mode: number };
 }
 
 const ok = (stdout: string): CommandResult => ({ code: 0, stdout, stderr: '' });
 
 /** Stands in for `npx wrangler`: records each call plus the files wrangler would see. */
-function fakeWrangler(projectDir: string, responses: { kvList?: string; deploy?: CommandResult } = {}) {
+function fakeWrangler(
+  projectDir: string,
+  responses: { kvList?: string; kvCreate?: CommandResult; deploy?: CommandResult } = {},
+  events: string[] = [],
+) {
   const calls: Call[] = [];
   const run: CommandRunner = async (args, options) => {
     const call: Call = { args, options };
     calls.push(call);
+    events.push(`wrangler ${args.slice(0, args[0] === 'deploy' ? 1 : 3).join(' ')}`);
     const key = args.slice(0, 3).join(' ');
     if (key === 'kv namespace list') return ok(responses.kvList ?? '[]');
     if (key === 'kv namespace create') {
-      return ok(`Creating namespace with title "${args[3]}"\n[[kv_namespaces]]\nbinding = "x"\nid = "${KV_ID}"\n`);
+      return (
+        responses.kvCreate ??
+        ok(`Creating namespace with title "${args[3]}"\n[[kv_namespaces]]\nbinding = "x"\nid = "${KV_ID}"\n`)
+      );
     }
     if (args[0] === 'deploy') {
+      const pendingPath = join(projectDir, PENDING_API_KEY);
+      if (existsSync(pendingPath)) {
+        call.pendingKey = { content: readFileSync(pendingPath, 'utf-8'), mode: statSync(pendingPath).mode & 0o777 };
+      }
       const tomlPath = join(projectDir, 'wrangler.toml');
       call.toml = existsSync(tomlPath) ? readFileSync(tomlPath, 'utf-8') : undefined;
       const bundlePath = join(projectDir, 'worker/index.js');
@@ -61,6 +83,20 @@ describe('runDeploy', () => {
   let projectDir: string;
   let workerBundle: string;
   let fetched: string[];
+  let events: string[];
+
+  /** The real guard (not installed on the process), with its calls logged into `events`. */
+  function loggingGuard() {
+    const guard = new ExitGuard({ write: () => {} });
+    for (const method of ['trackSecretsDir', 'releaseSecretsDir', 'holdApiKey', 'keyDeployed'] as const) {
+      const original = guard[method].bind(guard) as (...args: unknown[]) => void;
+      (guard as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
+        events.push(method === 'holdApiKey' ? `holdApiKey ${args[0]}` : method);
+        original(...args);
+      };
+    }
+    return guard;
+  }
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'cli-deploy-'));
@@ -68,6 +104,7 @@ describe('runDeploy', () => {
     workerBundle = join(dir, 'bundle.js');
     writeFileSync(workerBundle, 'export default { fetch() {} };');
     fetched = [];
+    events = [];
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -80,6 +117,7 @@ describe('runDeploy', () => {
     sleep: async () => {},
     workerBundle,
     workerVersion: '9.8.7',
+    guard: loggingGuard(),
   });
 
   const input = (overrides: Partial<DeployInput> = {}): DeployInput => ({
@@ -97,8 +135,21 @@ describe('runDeploy', () => {
   });
 
   it('creates KV, writes the project, then deploys code and secrets together and checks /health', async () => {
-    const { run, calls } = fakeWrangler(projectDir);
+    const { run, calls } = fakeWrangler(projectDir, {}, events);
     const result = await runDeploy(input(), deps(run));
+
+    // The key is held (shown on any exit) only once its upload starts, never
+    // while an earlier step can still fail without it reaching Cloudflare.
+    // The secrets directory is removed after wrangler finishes.
+    expect(events).toEqual([
+      'wrangler kv namespace list',
+      'wrangler kv namespace create',
+      'trackSecretsDir',
+      'holdApiKey k',
+      'wrangler deploy',
+      'keyDeployed',
+      'releaseSecretsDir',
+    ]);
 
     expect(calls.map((c) => c.args[0] + ' ' + c.args[1] + ' ' + c.args[2])).toEqual([
       'kv namespace list',
@@ -120,6 +171,13 @@ describe('runDeploy', () => {
     expect(deployCall.secretsMode).toBe(0o600);
     expect(deployCall.secretsFile!.startsWith(projectDir)).toBe(false);
     expect(existsSync(deployCall.secretsFile!)).toBe(false);
+    // The key is on disk for a re-run before it can reach the worker, and
+    // stays until the CLI has shown it.
+    expect(deployCall.pendingKey).toEqual({ content: 'k\n', mode: 0o600 });
+    expect(existsSync(join(projectDir, PENDING_API_KEY))).toBe(true);
+    // The project directory is its own npm root, so npm exec there never
+    // resolves against a parent directory's package.json or node_modules.
+    expect(JSON.parse(readFileSync(join(projectDir, 'package.json'), 'utf-8'))).toMatchObject({ private: true });
 
     // The next update compares this version with the one it ships.
     expect(JSON.parse(readFileSync(join(projectDir, 'deployment.json'), 'utf-8'))).toEqual({
@@ -140,11 +198,22 @@ describe('runDeploy', () => {
     expect(calls.at(-1)!.toml).toContain('id = "11111111111111111111111111111111"');
   });
 
-  it('deletes the secrets file when the deploy fails', async () => {
-    const { run, calls } = fakeWrangler(projectDir, { deploy: { code: 1, stdout: '', stderr: 'boom' } });
+  it('deletes the secrets file but keeps the saved key when the deploy fails', async () => {
+    const { run, calls } = fakeWrangler(projectDir, { deploy: { code: 1, stdout: '', stderr: 'boom' } }, events);
     await expect(runDeploy(input(), deps(run))).rejects.toThrow(/Deploy failed[\s\S]*boom/);
     expect(existsSync(calls.at(-1)!.secretsFile!)).toBe(false);
+    // Wrangler may have stored the secrets before failing: the key stays
+    // held (not marked deployed) and saved for the re-run.
+    expect(events).not.toContain('keyDeployed');
+    expect(existsSync(join(projectDir, PENDING_API_KEY))).toBe(true);
     expect(fetched).toEqual([]);
+  });
+
+  it('does not hold or save the key when setup fails before the upload', async () => {
+    const { run } = fakeWrangler(projectDir, { kvCreate: { code: 1, stdout: '', stderr: 'quota' } }, events);
+    await expect(runDeploy(input(), deps(run))).rejects.toThrow(/quota/);
+    expect(events.some((e) => e.startsWith('holdApiKey'))).toBe(false);
+    expect(existsSync(join(projectDir, PENDING_API_KEY))).toBe(false);
   });
 
   it('on update, keeps the recorded KV id and deploys without touching secrets', async () => {
@@ -154,6 +223,7 @@ describe('runDeploy', () => {
       deps(run),
     );
     expect(calls.map((c) => c.args)).toEqual([['deploy', '--config', join(projectDir, 'wrangler.toml')]]);
+    expect(events.some((e) => e.startsWith('holdApiKey'))).toBe(false);
   });
 });
 

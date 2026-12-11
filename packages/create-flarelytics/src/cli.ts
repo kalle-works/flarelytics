@@ -5,9 +5,11 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkAnalyticsEngineAccess } from './cloudflare.js';
-import { REQUIRED_SECRETS, runDeploy, secretsToUpload } from './deploy.js';
+import { terminateChildren } from './children.js';
+import { REQUIRED_SECRETS, clearPendingApiKey, readPendingApiKey, runDeploy, secretsToUpload } from './deploy.js';
 import { ExitGuard } from './exit-guard.js';
-import { compareVersions, deployedWorkerVersion, inspectProjectDir } from './project.js';
+import { keyToShow, planRun } from './plan.js';
+import { deployedWorkerVersion, inspectProjectDir } from './project.js';
 import { parseApiToken, parseDatasetName, parseOrigins, parseWorkerName, type Parsed } from './validation.js';
 import {
   type BaseConfig,
@@ -189,8 +191,10 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
   const bundledVersion = meta.workerVersion;
   const base = parseBaseConfig(await readFile(EXAMPLE_TOML, 'utf-8'));
 
-  const guard = new ExitGuard().install();
+  const guard = new ExitGuard({ terminateChildren }).install();
   const s = p.spinner();
+  // A running spinner redraws over whatever is printed at exit, e.g. the API key.
+  guard.addStopHook(() => s.stop('Stopped'));
   try {
     const user = await ensureLoggedIn(run, s);
 
@@ -218,42 +222,37 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
     const existingSecrets = await listSecrets(run, settings.accountId, settings.workerName);
     s.stop(existingSecrets ? `Worker ${settings.workerName} exists` : `No worker named ${settings.workerName} yet`);
 
-    if (state.kind === 'new' && existingSecrets) {
-      const replace = await askYesNo(
-        `A worker named ${settings.workerName} already exists in this account. Replace its code with Flarelytics? Its secrets are kept.`,
-        false,
-      );
-      if (!replace) exitCancelled();
-    }
-    if (state.kind === 'update' && !existingSecrets) {
-      const recreate = await askYesNo(
-        `This project's worker ${settings.workerName} was not found in account ${settings.accountId}. ` +
-          'Create it again with a new API key? The old key will not work.',
-        false,
-      );
-      if (!recreate) exitCancelled();
-    }
-    if (state.kind === 'update') {
-      const deployed = await deployedWorkerVersion(state.record, fetch);
-      if (deployed && compareVersions(bundledVersion, deployed) < 0) {
-        const downgrade = await askYesNo(
-          `The deployed worker is ${deployed}, newer than the ${bundledVersion} this CLI ships. Downgrade it?`,
+    const pendingApiKey = await readPendingApiKey(projectDir);
+    const plan = planRun({
+      project: state.kind,
+      deployedBefore: state.kind === 'update' && state.record !== null,
+      existingSecrets,
+      bundledVersion,
+      deployedVersion: state.kind === 'update' ? await deployedWorkerVersion(state.record, fetch) : undefined,
+      pendingApiKey,
+    });
+    // A saved key the worker does not have was never stored: forget it.
+    if (pendingApiKey && !plan.pendingKeyValid) await clearPendingApiKey(projectDir);
+
+    const skip: string[] = [];
+    for (const question of plan.questions) {
+      if (question.kind === 'add-visitor-salt') {
+        const addSalt = await askYesNo(
+          'This worker has no VISITOR_SALT and hashes visitors with its API key. Add a dedicated salt? ' +
+            "Unique-visitor counts restart from now (today's are split).",
           false,
         );
-        if (!downgrade) exitCancelled();
+        if (!addSalt) skip.push('VISITOR_SALT');
+        continue;
       }
-    }
-
-    // A worker without VISITOR_SALT hashes visitors with QUERY_API_KEY. Adding
-    // a salt changes every visitor hash from now on, splitting today's counts.
-    const skip: string[] = [];
-    if (existingSecrets && existingSecrets.includes('QUERY_API_KEY') && !existingSecrets.includes('VISITOR_SALT')) {
-      const addSalt = await askYesNo(
-        'This worker has no VISITOR_SALT and hashes visitors with its API key. Add a dedicated salt? ' +
-          "Unique-visitor counts restart from now (today's are split).",
-        false,
-      );
-      if (!addSalt) skip.push('VISITOR_SALT');
+      const message =
+        question.kind === 'replace-existing-worker'
+          ? `A worker named ${settings.workerName} already exists in this account. Replace its code with Flarelytics? Its secrets are kept.`
+          : question.kind === 'recreate-missing-worker'
+            ? `This project's worker ${settings.workerName} was not found in account ${settings.accountId}. ` +
+              'Create it again with a new API key? The old key will not work.'
+            : `The deployed worker is ${question.deployed}, newer than the ${question.bundled} this CLI ships. Downgrade it?`;
+      if (!(await askYesNo(message, false))) exitCancelled();
     }
 
     const missing = REQUIRED_SECRETS.filter((name) => !(existingSecrets ?? []).includes(name) && !skip.includes(name));
@@ -262,7 +261,7 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
     // Origins are normalized by parseOrigins, so this cannot throw after the deploy.
     const site = new URL(settings.allowedOrigins[0]).hostname;
 
-    if (state.kind === 'new') {
+    if (plan.confirmCreate) {
       const kvTitles = kvBindings(base).map((b) => kvNamespaceTitle(settings.workerName, b));
       p.note(
         [
@@ -277,10 +276,8 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
       if (!(await askYesNo('Create and deploy?', true))) exitCancelled();
     }
 
-    // From here on the key may be stored on the worker: show it however we exit.
-    const apiKey = secrets.QUERY_API_KEY;
-    if (apiKey) guard.holdApiKey(apiKey);
-
+    // runDeploy hands a new key to the guard just before uploading it, so it
+    // is shown however the process ends from then on.
     s.start('Deploying');
     const result = await runDeploy(
       { projectDir, base, settings, secrets },
@@ -312,10 +309,16 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
     }
 
     const workerUrl = url ?? 'https://<your-worker-url>';
+    const shown = keyToShow(secrets.QUERY_API_KEY, pendingApiKey, plan.pendingKeyValid);
+    const apiKey = shown?.key;
+    const keyNote =
+      shown?.source === 'earlier-run'
+        ? 'Set by an earlier run that stopped before showing it. Save it now: it is not shown again.'
+        : 'Save it now: it is not stored anywhere and is not shown again.';
     const lines = [
       `${pc.bold('Worker URL')}  ${workerUrl}`,
       apiKey
-        ? `${pc.bold('API key')}     ${apiKey}\n            ${pc.yellow('Save it now: it is not stored anywhere and is not shown again.')}`
+        ? `${pc.bold('API key')}     ${apiKey}\n            ${pc.yellow(keyNote)}`
         : `${pc.bold('API key')}     unchanged (QUERY_API_KEY was already set)`,
       '',
       'Add the tracker to every page of your site:',
@@ -331,6 +334,7 @@ export async function main(argv: string[], run: CommandRunner = runWrangler): Pr
     ];
     p.note(lines.join('\n'), 'Flarelytics is live');
     guard.apiKeyShown();
+    await clearPendingApiKey(projectDir);
     p.outro(`Project: ${projectDir}. Run create-flarelytics there again to update.`);
   } catch (err) {
     s.stop('Stopped');

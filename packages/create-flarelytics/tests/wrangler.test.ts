@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import {
   WRANGLER_VERSION,
   createKvNamespace,
+  createScopeDir,
+  userCacheRoot,
   findKvNamespace,
   findNpmCli,
   listSecrets,
@@ -57,40 +60,76 @@ describe('wrangler output parsing', () => {
 describe('wranglerSpawnSpec', () => {
   const context = {
     npmCli: '/node/lib/node_modules/npm/bin/npm-cli.js',
-    emptyDir: '/tmp/empty',
+    scopeDir: '/home/u/.cache/create-flarelytics/wrangler-x',
     env: { PATH: '/bin' },
     platform: 'win32' as NodeJS.Platform,
     execPath: '/node/bin/node',
   };
 
   // No shell: on Windows a shell would re-split arguments; Node runs npm directly.
-  it('runs the pinned wrangler through npm with Node itself, arguments as an array', () => {
-    const spec = wranglerSpawnSpec(['kv', 'namespace', 'create', 'a b'], {}, context);
+  // --workspaces=false: inside an npm workspace, npm exec would otherwise run in
+  // the workspace package's folder (loading its .env) and could accept a hoisted
+  // wrangler of another version.
+  it('runs the pinned wrangler through npm with Node itself, outside any workspace', () => {
+    const spec = wranglerSpawnSpec(['deploy', '--config', '/proj/wrangler.toml'], { cwd: '/proj' }, context);
     expect(spec.command).toBe('/node/bin/node');
+    expect(spec.cwd).toBe('/proj');
     expect(spec.args).toEqual([
       context.npmCli,
       'exec',
       '--yes',
+      '--workspaces=false',
       `--package=wrangler@${WRANGLER_VERSION}`,
       '--',
       'wrangler',
-      'kv',
-      'namespace',
-      'create',
-      'a b',
+      'deploy',
+      '--config',
+      '/proj/wrangler.toml',
     ]);
   });
 
   // An account command run from inside some other wrangler project would
   // pick up that project's config and account_id.
-  it('runs account commands in the empty directory with the chosen account', () => {
-    const spec = wranglerSpawnSpec(['kv', 'namespace', 'list'], { accountId: ACCOUNT }, context);
-    expect(spec.cwd).toBe('/tmp/empty');
+  it('runs account commands in the scope directory with its own empty config and the chosen account', () => {
+    const spec = wranglerSpawnSpec(['kv', 'namespace', 'create', 'a b'], { accountId: ACCOUNT }, context);
+    expect(spec.cwd).toBe(context.scopeDir);
+    expect(spec.args.slice(spec.args.indexOf('--') + 1)).toEqual([
+      'wrangler',
+      'kv',
+      'namespace',
+      'create',
+      'a b',
+      '--config',
+      join(context.scopeDir, 'wrangler.toml'),
+    ]);
     expect(spec.env.CLOUDFLARE_ACCOUNT_ID).toBe(ACCOUNT);
   });
 
   it('refuses to fall back to a shell-only npm on Windows', () => {
     expect(() => wranglerSpawnSpec(['whoami'], {}, { ...context, npmCli: null })).toThrow(/npm/);
+  });
+});
+
+describe('account command scope directory', () => {
+  // /tmp is shared: anyone can plant a package.json, .npmrc or node_modules
+  // there that npm would pick up when walking up from a directory below it.
+  it('lives in the user cache folder, never the shared temp directory', () => {
+    expect(userCacheRoot({}, 'linux', '/home/u')).toBe('/home/u/.cache');
+    expect(userCacheRoot({ XDG_CACHE_HOME: '/xdg' }, 'linux', '/home/u')).toBe('/xdg');
+    expect(userCacheRoot({ LOCALAPPDATA: 'C:\\L' }, 'win32', 'C:\\U')).toBe('C:\\L');
+    expect(userCacheRoot({ TMPDIR: '/tmp' }, 'darwin', '/Users/u')).toBe('/Users/u/.cache');
+  });
+
+  // npm stops looking for a project root at the first package.json; wrangler
+  // reads the --config file the spec passes instead of searching parents.
+  it('stops npm and wrangler from reading anything above it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'scope-root-'));
+    writeFileSync(join(root, 'wrangler.toml'), 'account_id = "planted"\n');
+    const dir = createScopeDir(root);
+    expect(dir.startsWith(join(root, 'create-flarelytics'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8'))).toEqual({ private: true });
+    expect(existsSync(join(dir, 'wrangler.toml'))).toBe(true);
+    expect(parseToml(readFileSync(join(dir, 'wrangler.toml'), 'utf-8'))).toEqual({});
   });
 });
 
