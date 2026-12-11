@@ -4,7 +4,7 @@
 // the POST /api/auth/key-login body; the browser keeps the resulting
 // HttpOnly session cookie and nothing else.
 
-export type SignInView = 'sso' | 'api_key' | 'none';
+export type SignInView = 'sso' | 'api_key' | 'api_key_unavailable' | 'none';
 
 export interface LoginMethods {
   oidc?: unknown;
@@ -13,11 +13,25 @@ export interface LoginMethods {
 
 // `null` means the methods could not be loaded (e.g. a worker that predates
 // /api/auth/methods); SSO was the only sign-in before, so it stays the default.
-export function signInView(methods: LoginMethods | null): SignInView {
+// `keySignInAllowed` is canUseKeySignIn(): without it the key form is never
+// offered, whatever the worker reports.
+export function signInView(methods: LoginMethods | null, keySignInAllowed: boolean): SignInView {
   if (!methods) return 'sso';
   if (methods.oidc === true) return 'sso';
-  if (methods.apiKey === true) return 'api_key';
+  if (methods.apiKey === true) return keySignInAllowed ? 'api_key' : 'api_key_unavailable';
   return 'none';
+}
+
+// The key form only talks to the worker this dashboard was built for
+// (PUBLIC_API_BASE). A `?worker=` override can name any origin, and a link
+// carrying one would otherwise make the real dashboard collect the key for
+// that origin.
+export function canUseKeySignIn(workerOrigin: string, builtInWorkerOrigin: string): boolean {
+  const origin = (v: string) => {
+    try { return new URL(v).origin; } catch { return null; }
+  };
+  const a = origin(workerOrigin);
+  return a !== null && a !== 'null' && a === origin(builtInWorkerOrigin);
 }
 
 // User-facing message for a failed POST /api/auth/key-login.

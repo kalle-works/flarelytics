@@ -1,17 +1,35 @@
 import { describe, it, expect } from 'vitest';
-import { signInView, keyLoginErrorMessage } from './sign-in';
+import { signInView, keyLoginErrorMessage, canUseKeySignIn } from './sign-in';
 
 describe('signInView', () => {
   it('shows the SSO button when the worker has OIDC', () => {
-    expect(signInView({ oidc: true, apiKey: false })).toBe('sso');
+    expect(signInView({ oidc: true, apiKey: false }, true)).toBe('sso');
   });
 
   it('shows the API-key form when only key login is available', () => {
-    expect(signInView({ oidc: false, apiKey: true })).toBe('api_key');
+    expect(signInView({ oidc: false, apiKey: true }, true)).toBe('api_key');
+  });
+
+  it('never shows the key form for a worker other than the built-in one', () => {
+    expect(signInView({ oidc: false, apiKey: true }, false)).toBe('api_key_unavailable');
   });
 
   it('shows neither when the worker offers no sign-in method', () => {
-    expect(signInView({ oidc: false, apiKey: false })).toBe('none');
+    expect(signInView({ oidc: false, apiKey: false }, true)).toBe('none');
+  });
+});
+
+describe('canUseKeySignIn', () => {
+  const BUILT_IN = 'https://api.flarelytics.dev';
+
+  it('allows the worker the dashboard was built for', () => {
+    expect(canUseKeySignIn('https://api.flarelytics.dev', BUILT_IN + '/')).toBe(true);
+  });
+
+  it('refuses a ?worker= override pointing anywhere else', () => {
+    expect(canUseKeySignIn('https://evil.example', BUILT_IN)).toBe(false);
+    expect(canUseKeySignIn('http://api.flarelytics.dev', BUILT_IN)).toBe(false);
+    expect(canUseKeySignIn('', '')).toBe(false);
   });
 });
 

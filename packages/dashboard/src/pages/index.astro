@@ -24,6 +24,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
       <input id="key-input" name="key" type="password" class="input" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="auth-error" />
       <button id="key-submit" type="submit" class="btn btn--dark btn--block">Sign in</button>
     </form>
+    <p id="auth-key-elsewhere" class="gate-note" hidden>API-key sign-in only works against this dashboard's own worker. Remove the worker parameter from the address, or open the dashboard deployed with your worker.</p>
     <p id="auth-none" class="gate-note" hidden>This worker has no sign-in method configured. Set QUERY_API_KEY (or the OIDC_* variables for SSO) on the worker and reload.</p>
     <p id="auth-error" class="gate-note text-error" role="alert" hidden></p>
     <p id="auth-empty" class="gate-note" hidden></p>
@@ -509,7 +510,7 @@ import { createLoadGuard } from '../lib/load-guard';
 import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
 import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
-import { signInView, keyLoginErrorMessage } from '../lib/sign-in';
+import { signInView, keyLoginErrorMessage, canUseKeySignIn } from '../lib/sign-in';
 import { topArticlesQueryParams, parseArticlePrefixInput, ARTICLE_PREFIX_FORMAT_HINT } from '../lib/articles';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
@@ -520,6 +521,9 @@ function $(id) { return document.getElementById(id); }
 
 // Single analytics worker. `?worker=` overrides for local dev / self-hosting.
 var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '');
+// The API key is only ever sent to the worker this build points at, never to
+// a `?worker=` override (see canUseKeySignIn).
+var KEY_SIGN_IN_ALLOWED = canUseKeySignIn(WORKER, resolveWorkerOrigin(null, window.FLARELYTICS_API_BASE || ''));
 var initialUrlState = parseUrlState(location.search);
 var site = '';
 var period = initialUrlState.period || '7d';
@@ -888,10 +892,12 @@ function loadLoginMethods() {
     .then(function(m) { if (m) loginMethods = m; return m; });
 }
 
-// view: 'sso' | 'api_key' | 'none', or null to hide every sign-in control.
+// view: 'sso' | 'api_key' | 'api_key_unavailable' | 'none', or null to hide
+// every sign-in control.
 function renderSignIn(view) {
   $('login-btn').hidden = view !== 'sso';
   keyForm.hidden = view !== 'api_key';
+  $('auth-key-elsewhere').hidden = view !== 'api_key_unavailable';
   $('auth-none').hidden = view !== 'none';
   $('gate-text').textContent = view === 'api_key'
     ? 'Sign in with the worker\'s API key (QUERY_API_KEY).'
@@ -920,7 +926,7 @@ function showLogin(msg) {
   authEmpty.hidden = true;
   setAuthError(msg);
   if (!WORKER) { renderSignIn(null); return; }
-  loadLoginMethods().then(function(m) { renderSignIn(signInView(m)); });
+  loadLoginMethods().then(function(m) { renderSignIn(signInView(m, KEY_SIGN_IN_ALLOWED)); });
 }
 
 $('login-btn').addEventListener('click', function() {
@@ -929,6 +935,7 @@ $('login-btn').addEventListener('click', function() {
 
 keyForm.addEventListener('submit', function(e) {
   e.preventDefault();
+  if (!KEY_SIGN_IN_ALLOWED) return; // never send the key to an overridden worker
   var key = keyInput.value;
   if (!key) { setAuthError('Enter the API key.'); keyInput.focus(); return; }
   keySubmit.disabled = true;
