@@ -123,7 +123,7 @@ echo "  Press Enter to accept the default."
 echo ""
 read -r -p "  Dataset name [flarelytics]: " DATASET_NAME
 DATASET_NAME="${DATASET_NAME:-flarelytics}"
-require_match "dataset name" "$DATASET_NAME" '^[a-z0-9-]+$' "use only lowercase letters, digits and hyphens."
+require_match "dataset name" "$DATASET_NAME" '^[a-z0-9_-]+$' "use only lowercase letters, digits, hyphens and underscores."
 
 echo ""
 echo "  A Cloudflare API token is needed so the worker can query Analytics Engine."
