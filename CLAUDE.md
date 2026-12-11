@@ -251,12 +251,22 @@ Modeled on helpparibotti's multi-org auth.
   `POST /api/auth/key-login` checks the key against `QUERY_API_KEY` and issues
   the same signed cookie with `kind: 'api_key'` and `key_fp` (first 16 hex of
   HMAC(SESSION_SECRET, key)). Such a session has X-API-Key power: every
-  allowlisted site in `/api/auth/me`, any site on `/query`, and
-  `POST`/`DELETE /admin/sites { hostname }` adds or removes the site's
-  `https://<host>` and `https://www.<host>` origins in the global allowlist
-  (no DNS claim; same-origin guard). It ends when
+  allowlisted site in `/api/auth/me` (loopback dev origins such as
+  `http://localhost:4321` are not sites and are left out), any site on
+  `/query`, and `POST /admin/sites { hostname }` adds the site's
+  `https://<host>` and `https://www.<host>` origins to the global allowlist
+  (no DNS claim, no label; same-origin guard). `DELETE` removes every KV
+  origin of the site (any scheme, port or `www.`) and its settings, or answers
+  409 and changes nothing while `ALLOWED_ORIGINS` lists it. It ends when
   `QUERY_API_KEY` is rotated or OIDC gets configured, and is never refreshed
-  against OIDC. Needs `SESSION_SECRET` (503 with a hint otherwise).
+  against OIDC. Key sign-in needs `SESSION_SECRET` and `DASHBOARD_URL` (503
+  with a hint otherwise), takes bodies up to 4 KB and keys up to 512
+  characters, and logs failed attempts without the key. The dashboard only
+  offers the key form for the worker it was built for, never for a
+  `?worker=` override.
+- **Site settings lifecycle:** `site_settings:<host>` is cleared when the
+  owning org removes the site, when a new org verifies the hostname, and when
+  the X-API-Key path removes the site's last allowlisted origin.
 - **Back-compat:** `X-API-Key` remains a full-access programmatic key for
   `/query`, `/admin/sites` (legacy global `allowed_origins`), and server-side
   `/track`. SSO is additive; unset OIDC vars → the SSO endpoints return 503 and

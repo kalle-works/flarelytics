@@ -30,7 +30,7 @@
 
 import { base64urlEncode, randomBytes } from './crypto';
 import { addKvAllowedOrigins, removeKvAllowedOrigins, assertKvAllowedOriginsWritable, fetchAllowedOrigins } from '../allowed-origins';
-import { bareHostname } from '../hostname';
+import { bareHostname, siteHostnameOfOrigin } from '../hostname';
 import { isValidArticlePrefix } from '../article-prefix';
 
 const CLAIM_TTL_SECS = 30 * 24 * 60 * 60; // pending claims expire after 30 days
@@ -115,13 +115,16 @@ export async function listOwnedSites(kv: KVNamespace, orgId: string): Promise<Or
 /**
  * Every site on the /track allowlist (ALLOWED_ORIGINS plus the KV list) as
  * bare hostnames. This is the site list of an API-key session, which belongs
- * to no organization and may query any site.
+ * to no organization and may query any site. Loopback origins
+ * (http://localhost:4321 and the like) are local development entries, not
+ * sites: they are left out and managed in ALLOWED_ORIGINS.
  */
 export async function listAllowlistedSites(env: { ALLOWED_ORIGINS?: string; SITE_CONFIG: KVNamespace }): Promise<OrgSite[]> {
   const origins = await fetchAllowedOrigins({ ALLOWED_ORIGINS: env.ALLOWED_ORIGINS || '', SITE_CONFIG: env.SITE_CONFIG });
   const hosts = new Set<string>();
   for (const origin of origins) {
-    try { hosts.add(bareHostname(new URL(origin).hostname)); } catch { /* not a URL: /track never matches it either */ }
+    const host = siteHostnameOfOrigin(origin);
+    if (host) hosts.add(host);
   }
   return [...hosts].map((hostname) => ({ hostname, label: hostname }));
 }
@@ -193,6 +196,9 @@ export async function verifySite(
   const ownerNow = await siteOwner(kv, hostname);
   if (ownerNow && ownerNow !== orgId) throw new SiteConflictError(hostname);
 
+  // A new owner starts without settings, whatever an earlier owner or the
+  // X-API-Key path left behind.
+  await kv.delete(settingsKey(hostname));
   await kv.put(ownerKey(hostname), orgId);
   await kv.delete(claimKey(orgId, hostname));
   return grantOwnedSite(kv, orgId, hostname, label);
@@ -215,9 +221,11 @@ export async function removeSite(kv: KVNamespace, orgId: string, hostname: strin
   const wasListed = listed.some((s) => s.hostname === hostname);
   const owned = (await siteOwner(kv, hostname)) === orgId;
   if (owned) {
-    await kv.delete(ownerKey(hostname));
-    // Settings belong to the owner; whoever claims the hostname next starts clean.
+    // Settings belong to the owner; whoever claims the hostname next starts
+    // clean. Deleted before the owner key, so a retry after a failure in
+    // between still sees the org as owner and clears them.
     await kv.delete(settingsKey(hostname));
+    await kv.delete(ownerKey(hostname));
   }
   // Release on "no bare owner key left", not on "released in this call", so a
   // retry after a failure releases too. Requiring a stake (owned or listed)

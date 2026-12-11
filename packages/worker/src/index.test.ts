@@ -1597,6 +1597,13 @@ describe('PATCH /admin/sites article_prefix', () => {
       expect((await worker.fetch(req, env, {} as ExecutionContext)).status, label).toBe(status);
     }
     expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+    // A JSON `null` body is a bad request on every mutation, never a 500.
+    for (const method of ['POST', 'DELETE', 'PATCH']) {
+      const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+        method, headers: { Cookie: admin, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: 'null',
+      }), env, {} as ExecutionContext);
+      expect(res.status, `${method} null`).toBe(400);
+    }
     expect(await env.SITE_CONFIG.get('site_settings:theirs.com')).toBeNull();
   });
 
@@ -1689,6 +1696,47 @@ describe('API-key login → dashboard session', () => {
     expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
   });
 
+  it('removing a site drops every origin of it (any scheme, port, www.) and its settings', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify([
+      'https://newsite.com', 'http://newsite.com:8080', 'https://www.newsite.com', 'https://keep.com',
+    ]));
+    await env.SITE_CONFIG.put('site_settings:newsite.com', JSON.stringify({ article_prefix: '/a/' }));
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE', headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname: 'newsite.com' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(200);
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
+    expect(await env.SITE_CONFIG.get('site_settings:newsite.com')).toBeNull();
+    const { ctx } = makeCtx();
+    expect((await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: 'http://newsite.com:8080' }), env, ctx)).status).toBe(403);
+  });
+
+  it('answers 409 and changes nothing when ALLOWED_ORIGINS lists the site', async () => {
+    const env = keyEnv(); // ALLOWED_ORIGINS lists https://kiiru.fi
+    const cookie = await signIn(env);
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://www.kiiru.fi']));
+    await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
+    const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE', headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname: 'kiiru.fi' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(409);
+    expect(JSON.parse((await env.SITE_CONFIG.get('site_settings:kiiru.fi'))!)).toEqual({ article_prefix: '/a/' });
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://www.kiiru.fi']);
+  });
+
+  it('refuses a label instead of dropping it, and answers 400 to a null body', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const post = (body: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'POST', headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body,
+    }), env, {} as ExecutionContext);
+    expect((await post(JSON.stringify({ hostname: 'labelled.com', label: 'My site' }))).status).toBe(400);
+    expect(await env.SITE_CONFIG.get('allowed_origins')).toBeNull();
+    expect((await post('null')).status).toBe(400);
+  });
+
   it('rotating QUERY_API_KEY ends an existing session', async () => {
     const env = keyEnv();
     const cookie = await signIn(env);
@@ -1705,6 +1753,22 @@ describe('API-key login → dashboard session', () => {
 // makeEnv()'s QUERY_API_KEY is 'test-key' (8 chars). 'test-kex' is the same
 // length, differing only in the last byte — a key that would defeat a naive
 // early-exit === comparison's timing signal but must still be rejected.
+describe('X-API-Key DELETE /admin/sites and site settings', () => {
+  it('clears a site\'s settings when its last allowlisted origin is removed', async () => {
+    const env = makeEnv({ ALLOWED_ORIGINS: 'https://example.com' });
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://gone.com', 'https://www.gone.com']));
+    await env.SITE_CONFIG.put('site_settings:gone.com', JSON.stringify({ article_prefix: '/a/' }));
+    const del = (origin: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'DELETE', headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' }, body: JSON.stringify({ origin }),
+    }), env, {} as ExecutionContext);
+
+    expect((await del('https://gone.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:gone.com')).not.toBeNull(); // www.gone.com still tracked
+    expect((await del('https://www.gone.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:gone.com')).toBeNull();
+  });
+});
+
 describe('X-API-Key comparisons are timing-safe (equal-length, last-byte-different key rejected)', () => {
   const WRONG_KEY_SAME_LENGTH = 'test-kex';
 
