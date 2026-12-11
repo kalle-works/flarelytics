@@ -5,19 +5,13 @@ import { createSessionCookie, buildOrgList } from './auth/session';
 
 function makeEnv(overrides: Record<string, unknown> = {}) {
   const store = new Map<string, string>();
-  // DIMENSIONS, ENRICH_QUEUE, ARCHIVE are stubbed to satisfy the Env type but
-  // never accessed by the dual-emit code path (Phase 0.5 scope).
   return {
     ANALYTICS: { writeDataPoint: vi.fn() },
     PAGEVIEW_EVENTS: { writeDataPoint: vi.fn() },
     ENGAGEMENT_EVENTS: { writeDataPoint: vi.fn() },
     SHARE_EVENTS: { writeDataPoint: vi.fn() },
     BOT_EVENTS: { writeDataPoint: vi.fn() },
-    PERFORMANCE_EVENTS: { writeDataPoint: vi.fn() },
     CUSTOM_EVENTS: { writeDataPoint: vi.fn() },
-    DIMENSIONS: {} as unknown as D1Database,
-    ENRICH_QUEUE: {} as unknown as Queue,
-    ARCHIVE: {} as unknown as R2Bucket,
     SITE_CONFIG: {
       get: vi.fn(async (k: string) => store.get(k) ?? null),
       put: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
@@ -332,7 +326,7 @@ describe('osName', () => {
   });
 });
 
-describe('POST /track — Phase 0.5 dual-emit (Kiiru only)', () => {
+describe('POST /track — Kiiru pilot dual-emit', () => {
   it('writes legacy + pageview_v1 for a Kiiru pageview', async () => {
     const env = makeEnv();
     const { ctx, settle } = makeCtx();

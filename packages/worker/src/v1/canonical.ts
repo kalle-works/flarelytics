@@ -4,7 +4,7 @@
  * tracker-emitted canonical_url and worker-inferred fallback hash to the same
  * value for identical input.
  *
- * Schema cap (per MIGRATION_PLAN.md §3): canonical_url_hash is the first 12 hex
+ * Schema cap (per docs/archive/MIGRATION_PLAN.md §3): canonical_url_hash is the first 12 hex
  * chars of SHA-256(canonical_url). 48 bits of entropy — collision-safe at the
  * portfolio's content scale (~120k rows in 12 months, §9 task D).
  */

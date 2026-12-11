@@ -99,7 +99,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const isV1 = url.searchParams.get('v') === '1';
   const filterClauses = parseFilters(url);
 
-  // v1 path — Phase 0.5 Distribution Loop view. Reuses the same auth + site/period
+  // v1 path — Kiiru pilot Distribution Loop view. Reuses the same auth + site/period
   // validators as v0 but dispatches to the v1 query registry, which reads from
   // the per-family v1 datasets and aggregates in JS.
   if (isV1) {

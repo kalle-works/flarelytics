@@ -1,5 +1,5 @@
 /**
- * v1 dataset emit helpers — one function per event family per MIGRATION_PLAN.md §3.
+ * Kiiru pilot: v1 dataset emit helpers, one function per event family (schemas in docs/archive/MIGRATION_PLAN.md §3).
  *
  * Each helper:
  *   - Stamps schema_version in blob1 (exact match per §5 Codex #11 fix)

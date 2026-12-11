@@ -155,9 +155,11 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 Periods: `7d`, `14d`, `30d`, `60d`, `90d`, `180d`
 
-## v1 Queries (Phase 0.5+)
+## v1 Queries (Kiiru pilot)
 
-Versioned query surface for the per-family v1 datasets (PAGEVIEW_EVENTS, ENGAGEMENT_EVENTS, SHARE_EVENTS). Dispatched by adding `v=1` to the request:
+Pilot status: the v1 schema migration is paused (see `docs/archive/MIGRATION_PLAN.md`). What shipped is the Kiiru pilot: `/track` dual-emits to the per-family datasets (PAGEVIEW_EVENTS, ENGAGEMENT_EVENTS, SHARE_EVENTS, BOT_EVENTS, CUSTOM_EVENTS) for `kiiru.fi` only (`V1_EMIT_SITES` in `track.ts`), and the `v=1` query below reads them. Every other site writes only to the legacy `ANALYTICS` dataset. The D1, Queue and R2 infrastructure from the plan was removed.
+
+Versioned query surface for the pilot datasets (PAGEVIEW_EVENTS, ENGAGEMENT_EVENTS, SHARE_EVENTS). Dispatched by adding `v=1` to the request:
 
 ```
 GET /query?v=1&q=<name>&site=<hostname>&period=<period>

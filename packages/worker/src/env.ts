@@ -17,20 +17,16 @@ export interface Env {
    * existing deployments keep working without provisioning a new secret. */
   VISITOR_SALT?: string;
 
-  // v1 (Phase 0 — bindings declared, not used until Phase 0.5 dual-emit).
-  // See MIGRATION_PLAN.md §3 for per-family schemas and §0 1A for why
-  // /track must NOT call DIMENSIONS on the hot path.
+  // Kiiru pilot (v1 per-family datasets). /track dual-emits to these only for
+  // the sites in V1_EMIT_SITES; the wider v1 migration is paused, see
+  // docs/archive/MIGRATION_PLAN.md.
   PAGEVIEW_EVENTS: AnalyticsEngineDataset;
   ENGAGEMENT_EVENTS: AnalyticsEngineDataset;
   SHARE_EVENTS: AnalyticsEngineDataset;
   BOT_EVENTS: AnalyticsEngineDataset;
-  PERFORMANCE_EVENTS: AnalyticsEngineDataset;
   CUSTOM_EVENTS: AnalyticsEngineDataset;
-  DIMENSIONS: D1Database;
-  ENRICH_QUEUE: Queue;
-  ARCHIVE: R2Bucket;
 
-  // v1 query dataset names — interpolated into AE SQL FROM clauses by the
+  // Pilot query dataset names — interpolated into AE SQL FROM clauses by the
   // /query?v=1 path. Defaults match wrangler.toml.example bindings; override
   // here only if you renamed the underlying datasets.
   PV_DATASET?: string;
