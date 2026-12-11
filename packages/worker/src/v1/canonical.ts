@@ -9,6 +9,8 @@
  * portfolio's content scale (~120k rows in 12 months, §9 task D).
  */
 
+import { bytesToHex, sha256 } from '../auth/crypto';
+
 export const CANONICAL_HASH_HEX_LEN = 12;
 
 /**
@@ -43,12 +45,7 @@ export function normalizeCanonicalUrl(raw: string): string | null {
 }
 
 async function sha256Hex12(value: string): Promise<string> {
-  const data = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  const bytes = new Uint8Array(digest).slice(0, CANONICAL_HASH_HEX_LEN / 2);
-  let out = '';
-  for (const b of bytes) out += b.toString(16).padStart(2, '0');
-  return out;
+  return bytesToHex((await sha256(value)).slice(0, CANONICAL_HASH_HEX_LEN / 2));
 }
 
 /**

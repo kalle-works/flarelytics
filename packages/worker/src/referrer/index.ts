@@ -1,20 +1,8 @@
+import { truncateUtf8 } from '../utf8';
+
 const MAX_POST_ID_BYTES = 80;
 
 const STRIP_PREFIXES = ['www.', 'm.', 'mobile.', 'old.', 'new.'];
-
-export function truncateUtf8(s: string, maxBytes: number): string {
-  const encoder = new TextEncoder();
-  if (encoder.encode(s).length <= maxBytes) return s;
-  let out = '';
-  let bytes = 0;
-  for (const ch of s) {
-    const chBytes = encoder.encode(ch).length;
-    if (bytes + chBytes > maxBytes) break;
-    out += ch;
-    bytes += chBytes;
-  }
-  return out;
-}
 
 function stripPrefix(host: string): string {
   for (const p of STRIP_PREFIXES) {

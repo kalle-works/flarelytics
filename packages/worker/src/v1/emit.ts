@@ -11,7 +11,7 @@
  * legacy emission unaffected when v1 fails (see §11 failsafe test).
  */
 
-import { truncateUtf8 } from '../referrer/index';
+import { truncateUtf8 } from '../utf8';
 
 // Schema versions — bump in lockstep with the schema tables in §3.
 export const PV_SCHEMA = 'pv.v1.0';

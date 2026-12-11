@@ -17,8 +17,8 @@ import type { Env } from './env';
 import { deviceType, browserName, osName } from './ua';
 import { corsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
-import { timingSafeEqual, hmacSha256 } from './auth/crypto';
-import { bareHostname } from './hostname';
+import { timingSafeEqual, hmacSha256, bytesToHex } from './auth/crypto';
+import { bareHostname, isSqlSafeHostname } from './hostname';
 
 // Kiiru pilot: dual-emit allowlist for the v1 per-family datasets. Other sites
 // write only to the legacy dataset. The wider v1 migration is paused (see
@@ -96,9 +96,7 @@ export async function visitorHash(env: Pick<Env, 'VISITOR_SALT' | 'QUERY_API_KEY
   const salt = env.VISITOR_SALT ?? env.QUERY_API_KEY ?? '';
   const date = new Date().toISOString().slice(0, 10);
   const mac = await hmacSha256(salt, `${ip}:${ua}:${site}:${date}`);
-  return Array.from(mac.slice(0, 8))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return bytesToHex(mac.slice(0, 8));
 }
 
 // Fields of either payload shape that must be strings when present (null counts
@@ -166,7 +164,7 @@ function resolveSite(origin: string | null, bodySite: unknown): string {
     try { return bareHostname(new URL(origin).hostname); } catch { return origin; }
   }
   const site = typeof bodySite === 'string' ? bareHostname(bodySite.trim()) : '';
-  return /^[a-zA-Z0-9.\-]+$/.test(site) ? site : '';
+  return isSqlSafeHostname(site) ? site : '';
 }
 
 const MISSING_SITE_HINT = 'Server-side tracking needs a "site" field with a plain hostname, e.g. { "site": "yoursite.com" }.';

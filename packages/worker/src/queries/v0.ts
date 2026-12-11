@@ -548,16 +548,21 @@ export const PERIOD_MAP: Record<string, string> = {
 export const INVALID_PERIOD_HINT =
   `Use one of: ${Object.keys(PERIOD_MAP).join(', ')}. Analytics Engine keeps data for about 90 days, so longer periods are not available.`;
 
-export async function runCFQuery(sql: string, env: Env): Promise<any> {
-  const response = await fetch(
+/** POST one SQL statement to the Analytics Engine SQL API; returns the raw response. */
+export function fetchCFSql(sql: string, env: Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>, signal?: AbortSignal): Promise<Response> {
+  return fetch(
     `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
       body: sql.trim(),
-      signal: AbortSignal.timeout(10000),
+      signal: signal ?? AbortSignal.timeout(10000),
     },
   );
+}
+
+export async function runCFQuery(sql: string, env: Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>, signal?: AbortSignal): Promise<any> {
+  const response = await fetchCFSql(sql, env, signal);
   if (!response.ok) {
     const errorText = await response.text();
     throw new Error(`CF SQL API error ${response.status}: ${errorText}`);
