@@ -1,13 +1,14 @@
-// Pure row -> table/chart mappers. These turn worker `/query` responses
+// Pure row -> table mappers. These turn worker `/query` responses
 // (attacker-influenced: page paths, referrers, UTM values, custom event
 // properties all originate from POST /track, which the tracker or an
 // X-API-Key server-side caller can set to arbitrary strings) into HTML
-// fragments and chart series. Every value that reaches innerHTML goes
+// fragments. Every value that reaches innerHTML goes
 // through esc(); nothing here ever builds an inline event-handler
 // attribute (onclick="...") from row data — see renderTopPageRowHtml /
 // renderTopStoryRowHtml, which is the fix for the stored-XSS finding.
 import { esc } from './escape';
-import { num, fmtCurrency, chartDateLabel } from './format';
+import { num, fmtCurrency, fmtSeconds } from './format';
+import { isValidFilterValue } from './filters';
 
 export type Row = Record<string, unknown>;
 export type QueryResponse = Row[] | { data?: Row[] } | null | undefined;
@@ -49,7 +50,7 @@ export function parseShareTargetPath(propertiesRaw: unknown): string | null {
 }
 
 // Aggregates share counts per page path from the custom-events rows, for
-// the "Jaot" (shares) column on the Top Pages table.
+// the "Shares" column on the Top Pages table.
 export function buildShareMap(eventRows: Row[]): Record<string, number> {
   const map: Record<string, number> = {};
   for (const row of eventRows) {
@@ -61,39 +62,61 @@ export function buildShareMap(eventRows: Row[]): Record<string, number> {
   return map;
 }
 
-// Week-over-week comparison: sorts by date, splits into two halves, and
-// compares the summed value field between them.
-export function computeWow(allRows: Row[], valueField: string): number | null {
-  if (!allRows.length) return null;
-  const sorted = [...allRows].sort((a, b) => (String(a.date ?? '') < String(b.date ?? '') ? -1 : 1));
-  const half = Math.floor(sorted.length / 2);
-  if (half === 0) return null;
-  const prev = sorted.slice(0, half);
-  const curr = sorted.slice(sorted.length - half);
-  const prevSum = sum(prev, valueField);
-  const currSum = sum(curr, valueField);
-  if (prevSum === 0) return null;
-  return ((currSum - prevSum) / prevSum) * 100;
-}
-
-export interface ChartSeries {
-  labels: string[];
-  data: number[];
-}
-
-export function toChartSeries(r: Row[], dateField: string, valueField: string): ChartSeries {
+// Period-over-period change for a daily series: the last `days` whole calendar
+// days against the `days` before them. Today is excluded because it is only
+// partly over and would read as a drop. Analytics Engine's daily queries
+// GROUP BY date and omit any day with no traffic, so the windows are taken
+// from each row's own `date`, never from array position (position drifts onto
+// the wrong days as soon as one day in the range is empty).
+export function dayWindows(now: Date, days: number): {
+  current: { start: string; end: string };
+  previous: { start: string; end: string };
+} {
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const iso = (offsetDays: number) => new Date(today + offsetDays * 86400000).toISOString().slice(0, 10);
   return {
-    labels: r.map((d) => chartDateLabel(d[dateField])),
-    data: r.map((d) => parseFloat(String(d[valueField])) || 0),
+    current: { start: iso(-days), end: iso(-1) },
+    previous: { start: iso(-2 * days), end: iso(-days - 1) },
   };
+}
+
+export function sumInWindow(allRows: Row[], field: string, start: string, end: string): number {
+  return sum(
+    allRows.filter((r) => {
+      const d = String(r.date ?? '');
+      return d >= start && d <= end;
+    }),
+    field
+  );
+}
+
+// Returns the percentage change, or null when there is nothing trustworthy to
+// compare: no traffic in the previous window, or a series that starts after
+// the previous window does (a site younger than two periods, or a query that
+// reached back less far than asked, would otherwise show a fake increase).
+export function computePeriodChange(allRows: Row[], valueField: string, days: number, now: Date): number | null {
+  const { current, previous } = dayWindows(now, days);
+  const earliest = allRows.reduce((min, r) => {
+    const d = String(r.date ?? '');
+    return d && (!min || d < min) ? d : min;
+  }, '');
+  if (!earliest || earliest > previous.start) return null;
+  const prevSum = sumInWindow(allRows, valueField, previous.start, previous.end);
+  if (prevSum === 0) return null;
+  const currSum = sumInWindow(allRows, valueField, current.start, current.end);
+  return ((currSum - prevSum) / prevSum) * 100;
 }
 
 export interface ColumnSpec {
   key: string;
+  // Column header used when the table is exported to CSV.
+  label?: string;
   align?: 'left' | 'right';
-  fmt?: 'num' | 'currency' | 'pct' | 'props';
+  fmt?: 'num' | 'currency' | 'seconds' | 'props';
+  // Clicking the cell adds `filter[<filter>]=<value>` to every query.
   filter?: string;
-  favicon?: boolean;
+  // Render the value in the monospace face (hostnames, user agents).
+  mono?: boolean;
 }
 
 export function computeMaxVals(allRows: Row[], cols: ColumnSpec[]): Record<string, number> {
@@ -106,62 +129,66 @@ export function computeMaxVals(allRows: Row[], cols: ColumnSpec[]): Record<strin
   return maxVals;
 }
 
+// Header and cell values of a table for CSV export. Takes the complete
+// dataset, not the visible page, and raw values rather than formatted text,
+// so a spreadsheet gets every row as a number it can sum.
+export function exportTable(allRows: Row[], cols: ColumnSpec[]): { header: string[]; rows: unknown[][] } {
+  return {
+    header: cols.map((c) => c.label || c.key),
+    rows: allRows.map((row) => cols.map((c) => row[c.key])),
+  };
+}
+
 // Generic table row renderer shared by every `<table class="tbl">` in the
-// dashboard. Filterable cells carry data-filter-key/data-filter-val
-// attributes (read by a single delegated click listener) rather than an
-// inline onclick — safe because attribute-context HTML escaping (esc())
-// is sufficient there, unlike inside a onclick="...js..." string.
+// dashboard. Filterable cells wrap their text in a real <button> carrying
+// data-filter-key/data-filter-val (read by a single delegated click
+// listener) rather than an inline onclick — safe because attribute-context
+// HTML escaping (esc()) is sufficient there, unlike inside a
+// onclick="...js..." string. Styling lives in styles/dashboard.css; nothing
+// here emits inline style except the --pct custom property for bar cells.
 export function renderTableRowsHtml(r: Row[], cols: ColumnSpec[], maxVals: Record<string, number>): string {
   let html = '';
   r.forEach((row) => {
     html += '<tr>';
     cols.forEach((c) => {
       const v = row[c.key];
-      const align = c.align || 'left';
-      const styleAttr = 'text-align:' + align;
-      const filterAttrs = c.filter
-        ? ' class="filterable" data-filter-key="' + esc(c.filter) + '" data-filter-val="' + esc(String(v == null ? '' : v)) + '"'
-        : '';
+      const classes: string[] = [];
+      if (c.align === 'right') classes.push('num');
+      if (c.mono) classes.push('mono');
+      let style = '';
+      let inner: string;
 
-      if (c.favicon) {
-        const rawVal = v == null ? '' : String(v);
-        const faviconUrl = 'https://www.google.com/s2/favicons?sz=16&domain=' + esc(rawVal);
-        html +=
-          '<td' + filterAttrs + ' style="font-family:var(--mono);font-size:0.8125rem;">' +
-          '<span style="display:flex;align-items:center;gap:0.375rem;">' +
-          '<img src="' + faviconUrl + '" width="16" height="16" style="border-radius:2px;flex-shrink:0;" data-fallback-hide="true">' +
-          esc(rawVal) +
-          '</span></td>';
-      } else if (c.fmt === 'num') {
-        const rawNum = parseFloat(String(row[c.key])) || 0;
+      if (c.fmt === 'num') {
+        const rawNum = parseFloat(String(v)) || 0;
         const pct = maxVals[c.key] > 0 ? (rawNum / maxVals[c.key]) * 100 : 0;
-        const bg = 'background:linear-gradient(to right,rgba(217,119,6,0.15) ' + pct + '%,transparent ' + pct + '%)';
-        html += '<td' + filterAttrs + ' style="' + styleAttr + ';' + bg + '">' + num(v) + '</td>';
+        classes.push('cell-bar');
+        style = ' style="--pct:' + pct.toFixed(1) + '%"';
+        inner = num(v);
       } else if (c.fmt === 'currency') {
-        html +=
-          '<td' + filterAttrs + ' style="' + styleAttr + ';font-family:var(--mono);font-variant-numeric:tabular-nums;">' +
-          fmtCurrency(parseFloat(String(v)) || 0) +
-          '</td>';
-      } else if (c.fmt === 'pct') {
-        html += '<td' + filterAttrs + ' style="' + styleAttr + '">' + (parseFloat(String(v)) || 0).toFixed(1) + '%</td>';
+        inner = fmtCurrency(parseFloat(String(v)) || 0);
+      } else if (c.fmt === 'seconds') {
+        inner = fmtSeconds(parseFloat(String(v)) || 0);
       } else if (c.fmt === 'props') {
         const rawStr = v == null ? '' : String(v).trim();
-        if (!rawStr) {
-          html += '<td style="' + styleAttr + '">-</td>';
-        } else {
-          const tags = parsePropsList(rawStr)
-            .map(
-              (p) =>
-                '<span style="display:inline-block;background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:1px 6px;font-family:var(--mono);font-size:11px;color:var(--ink-secondary);margin:1px 2px 1px 0;">' +
-                esc(p) +
-                '</span>'
-            )
-            .join('');
-          html += '<td style="' + styleAttr + '">' + tags + '</td>';
-        }
+        inner = rawStr
+          ? parsePropsList(rawStr)
+              .map((p) => '<span class="prop-tag">' + esc(p) + '</span>')
+              .join('')
+          : '-';
       } else {
-        html += '<td' + filterAttrs + ' style="' + styleAttr + '">' + (esc(v) || '-') + '</td>';
+        inner = esc(v) || '-';
       }
+
+      const rawVal = v == null ? '' : String(v);
+      // Only values the worker will actually apply become buttons; anything else
+      // stays plain text instead of promising a filter that is silently ignored.
+      if (c.filter && rawVal && isValidFilterValue(c.filter, rawVal)) {
+        inner =
+          '<button type="button" class="cell-filter" data-filter-key="' + esc(c.filter) +
+          '" data-filter-val="' + esc(rawVal) + '">' + inner + '</button>';
+      }
+      const classAttr = classes.length ? ' class="' + classes.join(' ') + '"' : '';
+      html += '<td' + classAttr + style + '>' + inner + '</td>';
     });
     html += '</tr>';
   });
@@ -181,16 +208,13 @@ export interface TopPageRow {
 // "');alert(1);('" execute arbitrary JS in the previous implementation.
 export function renderTopPageRowHtml(row: TopPageRow, shares: number | null): string {
   const rawPath = row.path == null ? '' : String(row.path);
-  const path = esc(rawPath) || '-';
-  const views = num(row.views);
-  const visitors = num(row.visitors);
   let html =
-    '<tr class="drilldown-row" tabindex="0" style="cursor:pointer;" data-path="' + esc(rawPath) + '">' +
-    '<td style="text-align:left;">' + path + '</td>' +
-    '<td style="text-align:right;">' + views + '</td>' +
-    '<td style="text-align:right;">' + visitors + '</td>';
+    '<tr class="drilldown-row" tabindex="0" data-path="' + esc(rawPath) + '">' +
+    '<td>' + (esc(rawPath) || '-') + '</td>' +
+    '<td class="num">' + num(row.views) + '</td>' +
+    '<td class="num">' + num(row.visitors) + '</td>';
   if (shares != null) {
-    html += '<td style="text-align:right;">' + (shares > 0 ? num(shares) : '-') + '</td>';
+    html += '<td class="num">' + (shares > 0 ? num(shares) : '-') + '</td>';
   }
   html += '</tr>';
   return html;
@@ -199,11 +223,11 @@ export function renderTopPageRowHtml(row: TopPageRow, shares: number | null): st
 export function renderTopStoryRowHtml(row: TopPageRow, pct: number): string {
   const rawPath = row.path == null ? '' : String(row.path);
   return (
-    '<tr class="drilldown-row" tabindex="0" style="cursor:pointer;" data-path="' + esc(rawPath) + '">' +
-    '<td style="text-align:left;">' + (esc(rawPath) || '-') + '</td>' +
-    '<td style="text-align:right;">' + num(row.views) + '</td>' +
-    '<td style="text-align:right;">' + num(row.visitors) + '</td>' +
-    '<td style="width:80px;padding-right:12px;"><div style="background:var(--surface);border-radius:4px;overflow:hidden;height:6px;"><div style="background:var(--accent);height:100%;width:' + pct + '%;border-radius:4px;"></div></div></td>' +
+    '<tr class="drilldown-row" tabindex="0" data-path="' + esc(rawPath) + '">' +
+    '<td>' + (esc(rawPath) || '-') + '</td>' +
+    '<td class="num">' + num(row.views) + '</td>' +
+    '<td class="num">' + num(row.visitors) + '</td>' +
+    '<td class="col-bar"><div class="mini-track"><div class="mini-fill" style="width:' + pct + '%"></div></div></td>' +
     '</tr>'
   );
 }

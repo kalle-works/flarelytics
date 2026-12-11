@@ -4,8 +4,18 @@
 export const VALID_PERIODS = ['7d', '30d', '90d'] as const;
 export type Period = (typeof VALID_PERIODS)[number];
 
-export function isValidPeriod(value: string | null): value is Period {
-  return !!value && (VALID_PERIODS as readonly string[]).includes(value);
+// Each page accepts its own set of periods (the loop view offers 7d/14d/30d,
+// the main dashboard 7d/30d/90d); see nearestPeriod for how others are mapped.
+const dayCount = (period: string): number => parseInt(period, 10);
+
+// Maps a period such as "90d" onto the closest one a page offers, so moving
+// between pages with different period sets keeps the view as close as
+// possible instead of silently falling back to a default. Ties go to the
+// shorter period. Returns null for values that are not a number of days.
+export function nearestPeriod(value: string | null, allowed: readonly string[]): string | null {
+  if (!value || !/^\d+d$/.test(value) || !allowed.length) return null;
+  const target = dayCount(value);
+  return [...allowed].sort((a, b) => Math.abs(dayCount(a) - target) - Math.abs(dayCount(b) - target) || dayCount(a) - dayCount(b))[0];
 }
 
 export interface UrlState {
@@ -13,13 +23,13 @@ export interface UrlState {
   period: Period | null;
 }
 
-export function parseUrlState(search: string): UrlState {
+export function parseUrlState(search: string, allowedPeriods: readonly string[] = VALID_PERIODS): UrlState {
   const usp = new URLSearchParams(search);
   const site = usp.get('site');
   const periodRaw = usp.get('period');
   return {
     site: site && site.trim() ? site : null,
-    period: isValidPeriod(periodRaw) ? periodRaw : null,
+    period: nearestPeriod(periodRaw, allowedPeriods) as Period | null,
   };
 }
 

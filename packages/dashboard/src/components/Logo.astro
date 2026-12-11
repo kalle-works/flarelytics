@@ -1,0 +1,26 @@
+---
+// The Flarelytics mark: dark rounded square with three ascending amber bars.
+// Decorative by default; pass `label` when the mark is the only content of a
+// link or button so it gets an accessible name.
+interface Props {
+  size?: number;
+  label?: string;
+}
+
+const { size = 28, label } = Astro.props;
+---
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 32 32"
+  fill="none"
+  role={label ? 'img' : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : 'true'}
+>
+  <rect width="32" height="32" rx="6" fill="#1c1917"></rect>
+  <rect x="7" y="12" width="4" height="12" rx="1" fill="#fbbf24"></rect>
+  <rect x="14" y="8" width="4" height="16" rx="1" fill="#fbbf24"></rect>
+  <rect x="21" y="16" width="4" height="8" rx="1" fill="#fbbf24"></rect>
+</svg>

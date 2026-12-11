@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { num, fmtCurrency, fmtSeconds, fmtPercentChange, chartDateLabel } from './format';
+import { num, fmtCurrency, fmtSeconds, fmtPercentChange, chartDateLabel, numOrDash, fmtRatio, daysAgo } from './format';
 
 describe('num', () => {
   it('rounds and thousands-separates', () => {
@@ -57,6 +57,43 @@ describe('fmtPercentChange', () => {
 
   it('prefixes exactly-zero change with a plus sign (unchanged, not negative)', () => {
     expect(fmtPercentChange(0)).toBe('+0.0%');
+  });
+});
+
+describe('numOrDash', () => {
+  it('shows a missing value as a dash but keeps a real zero', () => {
+    expect(numOrDash(null)).toBe('—');
+    expect(numOrDash(undefined)).toBe('—');
+    expect(numOrDash('n/a')).toBe('—');
+    expect(numOrDash(0)).toBe('0');
+    expect(numOrDash(1234)).toBe('1,234');
+  });
+});
+
+describe('fmtRatio', () => {
+  it('renders events per pageview as a ratio that can exceed 1', () => {
+    expect(fmtRatio(30, 100)).toBe('0.30');
+    expect(fmtRatio(250, 100)).toBe('2.50');
+  });
+
+  it('shows a dash without pageviews instead of dividing by zero', () => {
+    expect(fmtRatio(5, 0)).toBe('-');
+  });
+});
+
+describe('daysAgo', () => {
+  const now = Date.parse('2026-01-10T12:00:00Z');
+
+  it('counts whole days and clamps future timestamps to today', () => {
+    expect(daysAgo('2026-01-10T01:00:00Z', now)).toBe('today');
+    expect(daysAgo('2026-01-09T12:00:00Z', now)).toBe('1 day ago');
+    expect(daysAgo('2026-01-05T12:00:00Z', now)).toBe('5 days ago');
+    expect(daysAgo('2026-01-20T12:00:00Z', now)).toBe('today');
+  });
+
+  it('returns an empty string for missing or invalid input', () => {
+    expect(daysAgo(null, now)).toBe('');
+    expect(daysAgo('not a date', now)).toBe('');
   });
 });
 
