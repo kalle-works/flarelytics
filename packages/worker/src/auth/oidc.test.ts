@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { verifyEs256, base64urlEncode, utf8ToBytes } from './crypto';
 import { verifyIdToken, generatePkce, generateState, generateNonce } from './oidc';
+import { makeSigningKey, signToken } from './test-signing-key';
+import type { SigningKey } from './test-signing-key';
 
 // ─── verifyEs256 (pure Web Crypto, no network) ───────────────────────────────
 describe('verifyEs256', () => {
@@ -62,6 +64,117 @@ describe('verifyIdToken guards', () => {
 
   it('rejects a token with a non-JSON header', async () => {
     await expect(verifyIdToken({ idToken: 'bm90anNvbg.bm90anNvbg.AAAA', ...opts })).rejects.toThrow();
+  });
+});
+
+// ─── verifyIdToken against a real ES256 key (WebCrypto) ─────────────────────
+// The provider's discovery document and JWKS are served by a fetch mock. Each
+// test uses its own issuer URL because discovery/JWKS responses are cached
+// in module memory per URL.
+describe('verifyIdToken claims and signing key', () => {
+  const CLIENT_ID = 'flarelytics';
+  let issuerSeq = 0;
+
+  /**
+   * Serve discovery + JWKS for a fresh issuer. `jwksResponses` is consumed in
+   * order, one per JWKS fetch (the last one repeats).
+   */
+  function provider(jwksResponses: SigningKey[][]) {
+    const issuer = `https://idp-${++issuerSeq}.test`;
+    const jwksUri = `${issuer}/jwks`;
+    const jwksInits: RequestInit[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `${issuer}/.well-known/openid-configuration`) {
+        return Response.json({ authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`, jwks_uri: jwksUri });
+      }
+      if (url === jwksUri) {
+        const keys = jwksResponses[Math.min(jwksInits.length, jwksResponses.length - 1)];
+        jwksInits.push(init ?? {});
+        return Response.json({ keys: keys.map((k) => k.jwk) });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    return { issuer, jwksInits, restore: () => fetchMock.mockRestore() };
+  }
+
+  function claims(issuer: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+    const now = Math.floor(Date.now() / 1000);
+    return { iss: issuer, aud: CLIENT_ID, sub: 'user-1', exp: now + 300, iat: now, nonce: 'n-1', ...over };
+  }
+
+  it('accepts a token signed by the provider key with matching iss, aud, exp and nonce', async () => {
+    const key = await makeSigningKey('k1');
+    const idp = provider([[key]]);
+    try {
+      const token = await signToken(key, claims(idp.issuer));
+      const verified = await verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      expect(verified.sub).toBe('user-1');
+    } finally { idp.restore(); }
+  });
+
+  // Each case changes exactly one claim from the accepted token above.
+  const rejected: Array<[string, (issuer: string) => Record<string, unknown>]> = [
+    ['another issuer', () => ({ iss: 'https://evil.test' })],
+    ['another audience', () => ({ aud: 'some-other-client' })],
+    ['an expired token', () => ({ exp: Math.floor(Date.now() / 1000) - 120 })],
+    ['a nonce from another login', () => ({ nonce: 'n-other' })],
+  ];
+  for (const [label, override] of rejected) {
+    it(`rejects ${label}`, async () => {
+      const key = await makeSigningKey('k1');
+      const idp = provider([[key]]);
+      try {
+        const token = await signToken(key, claims(idp.issuer, override(idp.issuer)));
+        await expect(verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' })).rejects.toThrow();
+      } finally { idp.restore(); }
+    });
+  }
+
+  it('refetches the JWKS past the cache when the token names a key the cached copy lacks (rotation)', async () => {
+    const oldKey = await makeSigningKey('old');
+    const newKey = await makeSigningKey('new');
+    const idp = provider([[oldKey], [oldKey, newKey]]);
+    try {
+      // Warm the JWKS cache with the pre-rotation key set.
+      await verifyIdToken({ idToken: await signToken(oldKey, claims(idp.issuer)), issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      const verified = await verifyIdToken({ idToken: await signToken(newKey, claims(idp.issuer)), issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      expect(verified.sub).toBe('user-1');
+      expect(idp.jwksInits).toHaveLength(2);
+      expect((idp.jwksInits[1] as { cache?: string }).cache).toBe('no-store');
+    } finally { idp.restore(); }
+  });
+
+  it('accepts a token without a kid when the JWKS holds exactly one EC signing key', async () => {
+    const key = await makeSigningKey('only');
+    const idp = provider([[key]]);
+    try {
+      const token = await signToken(key, claims(idp.issuer), { withKid: false });
+      const verified = await verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' });
+      expect(verified.sub).toBe('user-1');
+    } finally { idp.restore(); }
+  });
+
+  it('rejects a token without a kid when the JWKS holds two EC signing keys (no guessing)', async () => {
+    const signer = await makeSigningKey('a');
+    const other = await makeSigningKey('b');
+    // The signer's key is listed second, so picking the first EC key would fail on the signature, not on the kid rule.
+    const idp = provider([[other, signer]]);
+    try {
+      const token = await signToken(signer, claims(idp.issuer), { withKid: false });
+      await expect(verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' })).rejects.toThrow(/no kid/);
+    } finally { idp.restore(); }
+  });
+
+  it('rejects a token whose kid is still missing after the refetch, even though another EC key exists', async () => {
+    const published = await makeSigningKey('published');
+    const unknown = await makeSigningKey('unknown');
+    const idp = provider([[published]]);
+    try {
+      const token = await signToken(unknown, claims(idp.issuer));
+      await expect(verifyIdToken({ idToken: token, issuer: idp.issuer, clientId: CLIENT_ID, expectedNonce: 'n-1' })).rejects.toThrow(/kid/);
+      expect(idp.jwksInits).toHaveLength(2);
+    } finally { idp.restore(); }
   });
 });
 

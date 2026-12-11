@@ -1,7 +1,6 @@
 name = "flarelytics-reports"
 main = "src/index.ts"
-compatibility_date = "2025-03-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_date = "2026-04-01"
 
 # Workers Logs — structured logs for the cron run, so a failed weekly report
 # can be diagnosed without adding ad-hoc logging.

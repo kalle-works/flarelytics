@@ -353,7 +353,21 @@ async function handleTrack(request: Request, env: Env): Promise<Response> {
 /** Event names the tracker and worker emit themselves; not usable as custom events. */
 const RESERVED_EVENTS = new Set(['pageview', 'timing', 'scroll_depth', 'outbound', 'bot_hit']);
 
-// Query templates
+// Query templates — copied from packages/worker/src/queries/v0.ts; tests/worker-source.test.ts enforces parity.
+
+// "Custom events" are every event name except the ones the tracker and worker
+// emit themselves (pageview, timing, scroll_depth, outbound, bot_hit).
+const CUSTOM_EVENT = `blob4 NOT IN (${[...RESERVED_EVENTS].map((e) => `'${e}'`).join(', ')})`;
+
+/**
+ * `numerator / SUM(_sample_interval)`, or 0 when no rows match (0/0 would
+ * be NaN). Uses if() rather than NULLIF: if() is the only conditional the
+ * Analytics Engine SQL reference documents, and it has no NULL literal.
+ */
+function perSampledEvent(numerator: string): string {
+  return `if(SUM(_sample_interval) > 0, ${numerator} / SUM(_sample_interval), 0)`;
+}
+
 export const QUERY_TEMPLATES: Record<string, {
   description: string;
   sql: (ds: string, p: string, site: string, eventName: string, page: string) => string;
@@ -415,7 +429,7 @@ export const QUERY_TEMPLATES: Record<string, {
     sql: (ds, p, site) => `
       SELECT blob4 AS event, blob5 AS properties, SUM(_sample_interval * double1) AS count
       FROM ${ds}
-      WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 != 'pageview' AND blob4 != 'outbound' AND blob10 = '${site}'
+      WHERE timestamp > NOW() - INTERVAL ${p} AND ${CUSTOM_EVENT} AND blob10 = '${site}'
       GROUP BY event, properties ORDER BY count DESC LIMIT 50
     `,
   },
@@ -446,7 +460,7 @@ export const QUERY_TEMPLATES: Record<string, {
       LEFT JOIN (
         SELECT blob1 AS path, SUM(_sample_interval * double1) AS events
         FROM ${ds}
-        WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 != 'pageview' AND blob4 != 'outbound' AND blob10 = '${site}'
+        WHERE timestamp > NOW() - INTERVAL ${p} AND ${CUSTOM_EVENT} AND blob10 = '${site}'
         GROUP BY path
       ) AS events ON pages.path = events.path
       ORDER BY pages.views DESC LIMIT 30
@@ -477,7 +491,7 @@ export const QUERY_TEMPLATES: Record<string, {
     sql: (ds, p, site) => `
       SELECT toDate(timestamp) AS date,
         sumIf(_sample_interval * double1, blob4 = 'pageview') AS pageviews,
-        sumIf(_sample_interval * double1, blob4 != 'pageview' AND blob4 != 'outbound') AS conversions
+        sumIf(_sample_interval * double1, ${CUSTOM_EVENT}) AS conversions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob10 = '${site}'
       GROUP BY date ORDER BY date ASC
@@ -536,8 +550,8 @@ export const QUERY_TEMPLATES: Record<string, {
     description: 'Average time on page in seconds',
     sql: (ds, p, site) => `
       SELECT blob1 AS path,
-        ROUND(AVG(_sample_interval * double2), 0) AS avg_seconds,
-        COUNT() AS sessions
+        ROUND(${perSampledEvent('SUM(_sample_interval * double2)')}, 0) AS avg_seconds,
+        SUM(_sample_interval) AS sessions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}'
       GROUP BY path ORDER BY sessions DESC LIMIT 20
@@ -550,8 +564,8 @@ export const QUERY_TEMPLATES: Record<string, {
       return `
         SELECT blob1 AS path,
           sumIf(_sample_interval, double2 < ${threshold}) AS bounced,
-          COUNT() AS sessions,
-          ROUND(sumIf(_sample_interval, double2 < ${threshold}) * 100.0 / COUNT(), 1) AS bounce_pct
+          SUM(_sample_interval) AS sessions,
+          ROUND(${perSampledEvent(`sumIf(_sample_interval, double2 < ${threshold}) * 100.0`)}, 1) AS bounce_pct
         FROM ${ds}
         WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}'
         GROUP BY path ORDER BY sessions DESC LIMIT 20
@@ -594,7 +608,8 @@ export const QUERY_TEMPLATES: Record<string, {
     description: 'Average time on page for a specific page (?page=/your/path)',
     requiresPage: true,
     sql: (ds, p, site, _eventName, page) => `
-      SELECT ROUND(AVG(_sample_interval * double2), 0) AS avg_seconds, COUNT() AS sessions
+      SELECT ROUND(${perSampledEvent('SUM(_sample_interval * double2)')}, 0) AS avg_seconds,
+        SUM(_sample_interval) AS sessions
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'timing' AND blob10 = '${site}' AND blob1 = '${page}'
     `,
@@ -800,14 +815,13 @@ export const QUERY_TEMPLATES: Record<string, {
       GROUP BY country ORDER BY hits DESC LIMIT 15
     `,
   },
-
   'revenue-by-event': {
     description: 'Events with revenue value — total, count, and average (requires value field in track calls)',
     sql: (ds, p, site) => `
       SELECT blob4 AS event,
         ROUND(SUM(_sample_interval * double3), 2) AS revenue,
         SUM(_sample_interval * double1) AS count,
-        ROUND(AVG(_sample_interval * double3), 2) AS avg_value
+        ROUND(${perSampledEvent('SUM(_sample_interval * double3)')}, 2) AS avg_value
       FROM ${ds}
       WHERE timestamp > NOW() - INTERVAL ${p} AND double3 > 0 AND blob10 = '${site}'
       GROUP BY event ORDER BY revenue DESC LIMIT 20

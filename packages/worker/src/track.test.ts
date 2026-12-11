@@ -111,3 +111,77 @@ describe('internal referrers on www sites', () => {
     });
   }
 });
+
+describe('handleTrack — payload shape validation', () => {
+  // A body that is not a JSON object, or carries a non-string value where a
+  // string is expected, must get the usual 400 { error, hint } and write
+  // nothing, instead of throwing inside the handler (a 500 to the client).
+  const cases: Array<[string, string]> = [
+    ['null', 'null'],
+    ['a number', '42'],
+    ['a string', '"pageview"'],
+    ['a non-string referrer', '{"event":"pageview","path":"/","referrer":{"host":"x"}}'],
+    ['a non-string utm_source', '{"event":"pageview","path":"/","utm_source":1}'],
+    ['non-object props', '{"event":"signup","path":"/","props":"plan=pro"}'],
+    ['an object-valued prop that String() cannot convert', '{"event":"signup","path":"/","props":{"plan":{"toString":1}}}'],
+  ];
+  for (const [label, body] of cases) {
+    it(`answers 400 with a hint for ${label}`, async () => {
+      const writeDataPoint = vi.fn();
+      const env = { ANALYTICS: { writeDataPoint }, QUERY_API_KEY: 'test-key', ALLOWED_ORIGINS: 'https://example.com' } as unknown as Env;
+      const res = await handleTrack(new Request('https://worker.test/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0', Origin: 'https://example.com' },
+        body,
+      }), env, { waitUntil: vi.fn() } as unknown as ExecutionContext);
+      expect(res.status).toBe(400);
+      const json = await res.json() as { error: string; hint: string };
+      expect(json.error).toBe('Bad Request');
+      expect(json.hint).toBeTruthy();
+      expect(writeDataPoint).not.toHaveBeenCalled();
+    });
+  }
+});
+
+describe('handleTrack — props values', () => {
+  it('stores string, number and boolean prop values as text and skips null ones', async () => {
+    const writeDataPoint = vi.fn();
+    const env = { ANALYTICS: { writeDataPoint }, QUERY_API_KEY: 'test-key', ALLOWED_ORIGINS: 'https://example.com' } as unknown as Env;
+    const res = await handleTrack(new Request('https://worker.test/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0', Origin: 'https://example.com' },
+      body: JSON.stringify({ event: 'signup', path: '/', props: { plan: 'pro', seats: 5, trial: true, coupon: null } }),
+    }), env, { waitUntil: vi.fn() } as unknown as ExecutionContext);
+    expect(res.status).toBe(204);
+    expect(writeDataPoint.mock.calls[0][0].blobs[4]).toBe('pro|5|true');
+  });
+});
+
+describe('handleTrack — server-side bot hits', () => {
+  const BOT_UA = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+  function serverSideBotHit(body: Record<string, unknown>) {
+    const writeDataPoint = vi.fn();
+    const env = { ANALYTICS: { writeDataPoint }, QUERY_API_KEY: 'test-key', ALLOWED_ORIGINS: '' } as unknown as Env;
+    const req = new Request('https://worker.test/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': BOT_UA, 'X-API-Key': 'test-key' },
+      body: JSON.stringify(body),
+    });
+    return { writeDataPoint, run: () => handleTrack(req, env, { waitUntil: vi.fn() } as unknown as ExecutionContext) };
+  }
+
+  it('records the hit under the payload "site" (bare hostname), like a human server-side event', async () => {
+    const { writeDataPoint, run } = serverSideBotHit({ event: 'pageview', path: '/docs', site: 'www.example.com' });
+    expect((await run()).status).toBe(204);
+    const blobs = writeDataPoint.mock.calls[0][0].blobs;
+    expect(blobs[3]).toBe('bot_hit');
+    expect(blobs[9]).toBe('example.com');
+  });
+
+  it('refuses a hit without a usable site instead of writing it under an empty blob10', async () => {
+    const { writeDataPoint, run } = serverSideBotHit({ event: 'pageview', path: '/docs' });
+    expect((await run()).status).toBe(400);
+    expect(writeDataPoint).not.toHaveBeenCalled();
+  });
+});

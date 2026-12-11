@@ -26,9 +26,10 @@ function mockKV() {
   } as unknown as KVNamespace;
 }
 
-/** Seed an org's verified site list directly (bypasses the DNS-verification flow). */
+/** Seed a verified site directly (bypasses the DNS-verification flow): list entry + owner key. */
 async function seedSite(kv: KVNamespace, orgId: string, hostname: string) {
   await kv.put(`org:${orgId}:sites`, JSON.stringify([{ hostname, label: hostname }]));
+  await kv.put(`site_owner:${hostname}`, orgId);
 }
 
 describe('org scoping', () => {
@@ -92,6 +93,32 @@ describe('assertSiteAccess', () => {
     const kv = mockKV();
     await seedSite(kv, 'org-a', 'acme.com');
     await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
+  });
+
+  it('grants nothing for a legacy www. list entry and owner key; the bare owner keeps access', async () => {
+    // Possible on main, where the two forms were separate claims: org-a owns the
+    // bare site, org-b a legacy www. claim. Both feed blob10 = acme.com.
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'acme.com');
+    await seedSite(kv, 'org-b', 'www.acme.com');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-b' }), 'acme.com')).rejects.toBeInstanceOf(Response);
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).resolves.toBe('org-a');
+    // A www.-only legacy holder (no bare key at all) gets nothing either.
+    await seedSite(kv, 'org-b', 'www.beta.com');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-b' }), 'beta.com')).rejects.toBeInstanceOf(Response);
+  });
+
+  it('refuses a site string that is not already bare, even for the owner (the approved string must be the queried one)', async () => {
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'acme.com');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'www.acme.com')).rejects.toBeInstanceOf(Response);
+  });
+
+  it('rejects a listed site whose ownership belongs to another org', async () => {
+    const kv = mockKV();
+    await seedSite(kv, 'org-a', 'acme.com');
+    await kv.put('site_owner:acme.com', 'org-other');
+    await expect(assertSiteAccess(kv, session({ active_org: 'org-a' }), 'acme.com')).rejects.toBeInstanceOf(Response);
   });
 
   it('rejects a foreign site with a 403 Response', async () => {

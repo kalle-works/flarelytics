@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest';
-import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin } from './routes';
+import { describe, it, expect, vi } from 'vitest';
+import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback } from './routes';
+import { buildOidcFlowCookie } from './oidc';
 import type { AuthEnv } from './routes';
-import { createSessionCookie, buildOrgList } from './session';
+import { createSessionCookie, buildOrgList, readSession } from './session';
+import { makeSigningKey, signToken } from './test-signing-key';
 
 const SECRET = 'test-session-secret-at-least-32-chars-long';
 
@@ -76,6 +78,63 @@ describe('handleLogin', () => {
   });
 });
 
+describe('handleCallback', () => {
+  it('rejects a callback whose state does not match the signed flow cookie (login CSRF), before any token exchange', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('token exchange must not be attempted');
+    });
+    try {
+      const flowCookie = (await buildOidcFlowCookie({ state: 'state-from-login', nonce: 'n', verifier: 'v', secret: SECRET })).split(';')[0];
+      const res = await handleCallback(new Request('https://api/api/auth/oidc/callback?code=attacker-code&state=attacker-state', {
+        headers: { Cookie: flowCookie },
+      }), makeEnv());
+      expect(res.status).toBe(400);
+      expect(res.headers.get('Set-Cookie') ?? '').not.toContain('__Secure-fl_session=');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { fetchSpy.mockRestore(); }
+  });
+});
+
+describe('handleCallback session email', () => {
+  let issuerSeq = 0;
+
+  /** Run a full callback against a fake provider whose id_token carries `claims`. */
+  async function loginWith(claims: Record<string, unknown>) {
+    const issuer = `https://idp-callback-${++issuerSeq}.test`;
+    const key = await makeSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await signToken(key, { iss: issuer, aud: 'flarelytics', sub: 'user-1', exp: now + 300, iat: now, nonce: 'n-1', ...claims });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${issuer}/.well-known/openid-configuration`) {
+        return Response.json({ token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` });
+      }
+      if (url === `${issuer}/token`) return Response.json({ id_token: idToken, scope: 'openid email orgs' });
+      if (url === `${issuer}/jwks`) return Response.json({ keys: [key.jwk] });
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    try {
+      const flowCookie = (await buildOidcFlowCookie({ state: 's-1', nonce: 'n-1', verifier: 'v', secret: SECRET })).split(';')[0];
+      const res = await handleCallback(new Request('https://api/api/auth/oidc/callback?code=c&state=s-1', {
+        headers: { Cookie: flowCookie },
+      }), makeEnv({ OIDC_ISSUER: issuer }));
+      expect(res.status).toBe(302);
+      const sessionCookie = /__Secure-fl_session=[^;]+/.exec(res.headers.get('Set-Cookie') ?? '')![0];
+      return readSession(new Request('https://api/', { headers: { Cookie: sessionCookie } }), SECRET);
+    } finally { fetchSpy.mockRestore(); }
+  }
+
+  // makeEnv lists kalle@kalle.works in ADMIN_EMAILS.
+  it('keeps an ADMIN_EMAILS address out of the session unless the provider marks it verified', async () => {
+    expect((await loginWith({ email: 'kalle@kalle.works', email_verified: false }))?.email).toBe('');
+    expect((await loginWith({ email: 'kalle@kalle.works' }))?.email).toBe('');
+  });
+
+  it('puts a verified address in the session', async () => {
+    expect((await loginWith({ email: 'kalle@kalle.works', email_verified: true }))?.email).toBe('kalle@kalle.works');
+  });
+});
+
 describe('handleMe', () => {
   it('401 when unauthenticated', async () => {
     const res = await handleMe(new Request('https://api/api/auth/me'), makeEnv());
@@ -83,9 +142,16 @@ describe('handleMe', () => {
     expect(((await res.json()) as { authenticated: boolean }).authenticated).toBe(false);
   });
 
-  it('returns orgs, active_org, role and the org site list when authenticated', async () => {
+  it('returns orgs, active_org, role and only the sites the org owns when authenticated', async () => {
     const env = makeEnv();
-    await env.SITE_CONFIG.put('org:org-a:sites', JSON.stringify([{ hostname: 'acme.com', label: 'Acme' }]));
+    await env.SITE_CONFIG.put('org:org-a:sites', JSON.stringify([
+      { hostname: 'acme.com', label: 'Acme' },
+      { hostname: 'www.legacy.com', label: 'Legacy' }, // inert www. entry
+      { hostname: 'moved.com', label: 'Moved' }, // owned by another org now
+    ]));
+    await env.SITE_CONFIG.put('site_owner:acme.com', 'org-a');
+    await env.SITE_CONFIG.put('site_owner:legacy.com', 'org-a');
+    await env.SITE_CONFIG.put('site_owner:moved.com', 'org-b');
     const cookie = await signedCookiePair(env, {
       email: 'm@b.c', sub: 'u1',
       orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'admin' }]),

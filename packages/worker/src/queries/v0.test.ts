@@ -62,6 +62,20 @@ describe('QUERY_TEMPLATES (table-driven)', () => {
         });
       }
 
+      // Analytics Engine samples at high volume: each row then stands for
+      // _sample_interval events. AVG() and COUNT() over sampled rows give
+      // unweighted (wrong) answers; aggregates must weight by _sample_interval.
+      it('uses no unweighted AVG() or COUNT() aggregate', () => {
+        expect(sql).not.toMatch(/\bAVG\(/i);
+        expect(sql).not.toMatch(/\bCOUNT\(\s*\)/i);
+      });
+
+      it('guards every division by the sample sum against zero rows (no NaN)', () => {
+        const divisions = (sql.match(/\/\s*SUM\(_sample_interval\)/g) || []).length;
+        const guards = (sql.match(/if\(SUM\(_sample_interval\) > 0,/g) || []).length;
+        expect(guards).toBe(divisions);
+      });
+
       it('contains no unescaped raw input: every placeholder interpolated, quoting stays balanced', () => {
         expect(sql).not.toContain('${');
         const quoteCount = (sql.match(/'/g) || []).length;
@@ -123,4 +137,32 @@ describe('historical internal referral exclusion', () => {
     expect(sql).toContain("if(first_source IN ('tyonantajajuristit.fi', 'www.tyonantajajuristit.fi'), '(unattributed)', first_source)");
     expect(sql).toContain('argMin(blob2,');
   });
+});
+
+describe('time-on-page averages', () => {
+  // The average must come from timing rows only, each weighted by how many
+  // events it stands for under sampling.
+  for (const name of ['page-timing', 'timing-by-page']) {
+    it(`${name} averages timing rows weighted by _sample_interval`, () => {
+      const sql = QUERY_TEMPLATES[name].sql(FIXTURE_DATASET, FIXTURE_PERIOD, FIXTURE_SITE, FIXTURE_EVENT, FIXTURE_PAGE);
+      expect(sql).toMatch(/WHERE[^]*blob4 = 'timing'/);
+      expect(sql).toContain('SUM(_sample_interval * double2)');
+    });
+  }
+});
+
+describe('custom-event queries exclude every reserved event', () => {
+  // timing, scroll_depth and bot_hit rows are written by the tracker/worker,
+  // not by site code; counting them as custom events or conversions inflates
+  // every number on the custom-events, page-performance and funnel views.
+  for (const name of ['custom-events', 'page-performance', 'conversion-funnel']) {
+    it(name, () => {
+      const sql = QUERY_TEMPLATES[name].sql(FIXTURE_DATASET, FIXTURE_PERIOD, FIXTURE_SITE, FIXTURE_EVENT, FIXTURE_PAGE);
+      const excluded = sql.match(/blob4 NOT IN \(([^)]*)\)/);
+      expect(excluded, 'no blob4 NOT IN (...) clause').not.toBeNull();
+      const names = excluded![1].split(',').map((e) => e.trim().replace(/'/g, ''));
+      // Literal on purpose: a name dropped from RESERVED_EVENTS must fail here too.
+      for (const reserved of ['pageview', 'outbound', 'timing', 'scroll_depth', 'bot_hit']) expect(names).toContain(reserved);
+    });
+  }
 });

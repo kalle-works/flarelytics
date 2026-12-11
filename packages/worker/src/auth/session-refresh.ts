@@ -102,6 +102,9 @@ export async function maybeRefreshSession(
   try { await env.SITE_CONFIG.delete(lockKey); } catch { /* best-effort */ }
 
   const orgs = buildOrgList(session.sub, Array.isArray(userinfo.orgs) ? userinfo.orgs : []);
+  // The email stays the one checked at login (provider-verified, see
+  // verifiedEmail); userinfo's email is not adopted here, so a refresh can
+  // never put an unverified address in front of ADMIN_EMAILS.
   const { cookieHeader, payload } = await createSessionCookie({
     email: session.email, name: session.name, picture: session.picture,
     sub: session.sub, orgs, active_org: session.active_org,
