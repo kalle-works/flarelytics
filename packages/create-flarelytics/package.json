@@ -14,7 +14,8 @@
   "scripts": {
     "build": "tsup && node scripts/build-worker.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "vitest run"
   },
   "devDependencies": {
     "@clack/prompts": "^1.9.0",

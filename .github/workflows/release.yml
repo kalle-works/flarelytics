@@ -111,10 +111,9 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: npm ci
-      - run: npm run build
-        working-directory: packages/create-flarelytics
-      - run: npm run test
-        working-directory: packages/create-flarelytics
+      # Through turbo, so the tracker the bundled worker embeds is built
+      # first. The tests check the packed tarball and run the prebuilt worker.
+      - run: npx turbo run build test --filter=create-flarelytics
       - run: npm publish --access public
         working-directory: packages/create-flarelytics
         env:
