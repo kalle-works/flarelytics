@@ -239,6 +239,7 @@ describe('API-key login (self-hosted, no OIDC)', () => {
   });
 
   it('answers a wrong key with 401 and sets no cookie', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const res = await handleKeyLogin(keyLogin('self-hosted-query-api-kez'), keyEnv(), { failureDelayMs: 0 });
     expect(res.status).toBe(401);
     expect(res.headers.get('Set-Cookie')).toBeNull();
@@ -254,6 +255,41 @@ describe('API-key login (self-hosted, no OIDC)', () => {
     const res = await handleKeyLogin(keyLogin(KEY, { Origin: 'https://evil.example' }), keyEnv(), { failureDelayMs: 0 });
     expect(res.status).toBe(403);
     expect(res.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('answers 413 for a body over 4 KB, before parsing, and sets no cookie', async () => {
+    const req = new Request('https://api/api/auth/key-login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ key: KEY, pad: 'x'.repeat(5000) }),
+    });
+    const res = await handleKeyLogin(req, keyEnv(), { failureDelayMs: 0 });
+    expect(res.status).toBe(413);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('never accepts a key longer than 512 characters, even when it is the configured key', async () => {
+    const longKey = 'k'.repeat(600);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const res = await handleKeyLogin(keyLogin(longKey), keyEnv({ QUERY_API_KEY: longKey }), { failureDelayMs: 0 });
+      expect(res.status).toBe(401);
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('logs a failed attempt without the submitted key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await handleKeyLogin(keyLogin('guess-number-one'), keyEnv(), { failureDelayMs: 0 });
+      expect(warn).toHaveBeenCalled();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('guess-number-one');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('answers 503 with a hint when DASHBOARD_URL is unset, instead of trusting a default origin', async () => {
+    const res = await handleKeyLogin(keyLogin(KEY, { Origin: 'http://localhost:4321' }), keyEnv({ DASHBOARD_URL: undefined }), { failureDelayMs: 0 });
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+    expect(((await res.json()) as { hint: string }).hint).toContain('DASHBOARD_URL');
   });
 
   it('answers 503 with a wrangler hint when SESSION_SECRET is unset', async () => {

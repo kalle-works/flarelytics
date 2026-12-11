@@ -23,6 +23,7 @@ import {
 import { activeOrgId, isSameOrigin } from './middleware';
 import { listOwnedSites, listAllowlistedSites, withArticlePrefixes } from './sites-store';
 import { hmacSha256, timingSafeEqual } from './crypto';
+import { readCappedBody } from '../read-body';
 
 const CALLBACK_PATH = '/api/auth/oidc/callback';
 const OIDC_SCOPE = 'openid email profile orgs roles offline_access';
@@ -321,6 +322,10 @@ export function handleMethods(request: Request, env: AuthEnv): Response {
 
 /** Fixed pause before answering a wrong key: a cheap brake on guessing, without a rate-limit store. */
 export const KEY_LOGIN_FAILURE_DELAY_MS = 1000;
+/** `{ "key": "..." }` never needs more; larger bodies get 413 before parsing. */
+export const KEY_LOGIN_MAX_BODY_BYTES = 4096;
+/** Longer submitted keys are rejected before hashing. */
+export const KEY_LOGIN_MAX_KEY_LENGTH = 512;
 
 /**
  * POST /api/auth/key-login `{ "key": string }` — dashboard sign-in for
@@ -343,6 +348,11 @@ export async function handleKeyLogin(
   if (isOidcConfigured(env)) {
     return json({ error: 'Not Found', hint: 'This deployment signs in with SSO. Use GET /api/auth/login; X-API-Key keeps working for programmatic access.' }, 404);
   }
+  // The CSRF guard below only means something against an explicit dashboard
+  // origin; never fall back to a default one for a full-access sign-in.
+  if (!env.DASHBOARD_URL) {
+    return json({ error: 'DASHBOARD_URL is not set', hint: 'API-key sign-in only accepts requests from the dashboard\'s origin. Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard URL (e.g. https://app.example.com) and deploy.' }, 503);
+  }
   if (!isSameOrigin(request, dashboardOrigins(env))) return json({ error: 'Forbidden' }, 403);
   if (!env.QUERY_API_KEY) {
     return json({ error: 'API-key login is not configured', hint: 'Set the key with `wrangler secret put QUERY_API_KEY`, then sign in with it.' }, 503);
@@ -352,19 +362,29 @@ export async function handleKeyLogin(
     return json({ error: 'SESSION_SECRET is not set', hint: 'API-key login issues a signed session cookie. Run `wrangler secret put SESSION_SECRET` with a random value of at least 32 characters, then sign in again.' }, 503);
   }
 
+  const text = await readCappedBody(request, KEY_LOGIN_MAX_BODY_BYTES);
+  if (text === null) {
+    return json({ error: 'Payload Too Large', hint: `The request body must not exceed ${KEY_LOGIN_MAX_BODY_BYTES} bytes.` }, 413);
+  }
   let provided = '';
   try {
-    const body = await request.json() as { key?: unknown } | null;
+    const body = JSON.parse(text) as { key?: unknown } | null;
     if (body && typeof body.key === 'string') provided = body.key;
   } catch { /* treated like a wrong key */ }
+
+  const reject = async (reason: string) => {
+    // Never log key material: only why the attempt failed.
+    console.warn(`[auth/key-login] rejected sign-in attempt: ${reason}`);
+    if (failureDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, failureDelayMs));
+    return json({ error: 'Invalid API key' }, 401);
+  };
+  if (!provided) return reject('no key in the request body');
+  if (provided.length > KEY_LOGIN_MAX_KEY_LENGTH) return reject(`key longer than ${KEY_LOGIN_MAX_KEY_LENGTH} characters`);
 
   // Compare MACs, not the raw strings: equal length whatever was sent, so the
   // comparison time says nothing about the key's length or content.
   const [given, expected] = await Promise.all([hmacSha256(secret, provided), hmacSha256(secret, env.QUERY_API_KEY)]);
-  if (!provided || !timingSafeEqual(given, expected)) {
-    if (failureDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, failureDelayMs));
-    return json({ error: 'Invalid API key' }, 401);
-  }
+  if (!timingSafeEqual(given, expected)) return reject('wrong key');
 
   const { cookieHeader } = await createSessionCookie({
     email: '', sub: null, orgs: [], active_org: null, secret,
