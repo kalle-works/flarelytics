@@ -36,6 +36,7 @@ packages/
 | GET | `/health` | None | Health check |
 | GET | `/config` | None | Available queries and event types |
 | GET/POST/DELETE | `/admin/sites` | Session (owner/admin, org-scoped) OR X-API-Key (legacy global) | List / claim / remove the org's sites |
+| PATCH | `/admin/sites` | Session (owner/admin of the owning org, superadmin, API-key session) + same-origin, OR X-API-Key | Set or clear a site's `article_prefix`: `{ site, article_prefix }` |
 | POST | `/admin/sites/verify` | Session (owner/admin) + same-origin | Verify a pending site claim via DNS TXT |
 | GET | `/api/auth/login` | None → redirects to OIDC | Start SSO login (PKCE) |
 | GET | `/api/auth/oidc/callback` | OIDC flow cookie | Finish login, set session cookie |
@@ -135,7 +136,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 43 queries available via `GET /query?q=<name>&period=<period>&site=<hostname>`:
 
-**Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories`, `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
+**Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories` (?prefix=, required), `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
 
 **Revenue:** `revenue-by-event`, `revenue-over-time` (only populated when `value` field is sent in track calls)
 
@@ -226,7 +227,8 @@ Modeled on helpparibotti's multi-org auth.
   someone else. KV layout (all via `auth/sites-store.ts`): `org:<orgId>:sites`
   (verified site list), `site_owner:<bare host>` (global exclusive owner,
   blocks cross-tenant claims with 409), `site_claim:<orgId>:<bare host>`
-  (pending token). Only bare keys and bare list entries grant anything. `www.`
+  (pending token), `site_settings:<bare host>` (`{ article_prefix }`, cleared
+  when the owner removes the site). Only bare keys and bare list entries grant anything. `www.`
   keys written by older releases are inert. This is the authz layer above AE:
   `blob10` is unchanged and `org_id` is never written to Analytics Engine.
 - **Authorization:** `/query` normalizes `?site=` once to the bare host and
@@ -237,6 +239,11 @@ Modeled on helpparibotti's multi-org auth.
   owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
   IDOR-checked against the signed session's org list.
 - **Roles:** `owner`/`admin` manage sites; `member` is read-only.
+- **Article prefix:** `top-pages-stories` needs `?prefix=` (e.g. `/a/`;
+  `^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/$`, max 64) and matches it with
+  `startsWith(blob1, …)`, so `_` is literal. Each site may store one via
+  `PATCH /admin/sites`; `/api/auth/me` and `GET /admin/sites` return it as
+  `article_prefix`, and the dashboard shows Top Articles only when it is set.
 - **API-key sessions (self-hosted, no OIDC):** without `OIDC_ISSUER`/`OIDC_CLIENT_ID`
   the dashboard shows an API-key form instead of the SSO button.
   `POST /api/auth/key-login` checks the key against `QUERY_API_KEY` and issues

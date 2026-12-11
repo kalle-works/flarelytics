@@ -1,13 +1,15 @@
 /**
  * /admin/sites: org-scoped site management (session auth) plus the legacy
  * X-API-Key path that manages the global `allowed_origins` CORS list.
+ * PATCH sets per-site settings (article_prefix) on every auth path.
  */
 import type { Env } from './env';
 import { readRequestSession } from './auth/session';
-import { isSameOrigin, canManage, activeOrgId } from './auth/middleware';
+import { isSameOrigin, canManage, activeOrgId, isAdminEmail } from './auth/middleware';
 import { dashboardOrigins } from './auth/routes';
 import {
   listOwnedSites, listAllowlistedSites, claimSite, verifySite, removeSite,
+  withArticlePrefixes, setArticlePrefix,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
@@ -17,6 +19,7 @@ import {
   CorruptAllowedOriginsError, ALLOWED_ORIGINS_KV_KEY,
 } from './allowed-origins';
 import { bareHostname } from './hostname';
+import { isValidArticlePrefix, ARTICLE_PREFIX_HINT } from './article-prefix';
 
 const SITES_PATH = '/admin/sites';
 const VERIFY_PATH = '/admin/sites/verify';
@@ -67,7 +70,14 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   // or ALLOWED_ORIGINS, not through DNS claims.
   if (session.kind === 'api_key') {
     if (request.method === 'GET' && !isVerify) {
-      return Response.json({ sites: await listAllowlistedSites(env) }, { headers: cors });
+      return Response.json({ sites: await withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env)) }, { headers: cors });
+    }
+    if (request.method === 'PATCH' && !isVerify) {
+      if (!isSameOrigin(request, dashboardOrigins(env))) {
+        return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
+      }
+      const change = await parseArticlePrefixPatch(request, cors);
+      return change instanceof Response ? change : saveArticlePrefix(env, change, cors);
     }
     return Response.json({
       error: 'Not available for API-key sessions',
@@ -84,8 +94,26 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'GET') {
-    const sites = await listOwnedSites(env.SITE_CONFIG, orgId);
+    const sites = await withArticlePrefixes(env.SITE_CONFIG, await listOwnedSites(env.SITE_CONFIG, orgId));
     return Response.json({ sites }, { headers: cors });
+  }
+
+  // Per-site settings: owner/admin of the org that owns the site, or a
+  // superadmin for any site. Same CSRF guard as the other mutations.
+  if (request.method === 'PATCH') {
+    if (!isSameOrigin(request, dashboardOrigins(env))) {
+      return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
+    }
+    const superadmin = isAdminEmail(env.ADMIN_EMAILS, session.email);
+    if (!superadmin && !canManage(session)) {
+      return Response.json({ error: 'Insufficient role for this action' }, { status: 403, headers: cors });
+    }
+    const change = await parseArticlePrefixPatch(request, cors);
+    if (change instanceof Response) return change;
+    if (!superadmin && !(await listOwnedSites(env.SITE_CONFIG, orgId)).some((s) => s.hostname === change.hostname)) {
+      return Response.json({ error: 'Forbidden', hint: 'This site is not in your active organization.' }, { status: 403, headers: cors });
+    }
+    return saveArticlePrefix(env, change, cors);
   }
 
   // Mutations require owner/admin role + a same-origin request (CSRF defense).
@@ -139,6 +167,39 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
 }
 
+interface ArticlePrefixChange {
+  hostname: string;
+  /** null clears the setting. */
+  prefix: string | null;
+}
+
+/**
+ * Parse a PATCH /admin/sites body `{ site, article_prefix }`. `null` or `""`
+ * clears the prefix; anything else must pass isValidArticlePrefix. Returns the
+ * change or a 400 Response.
+ */
+async function parseArticlePrefixPatch(request: Request, cors: Record<string, string>): Promise<ArticlePrefixChange | Response> {
+  const usage = 'Body must be JSON, e.g. { "site": "example.com", "article_prefix": "/a/" }; send null or "" to clear the prefix.';
+  let body: unknown;
+  try { body = await request.json(); } catch {
+    return Response.json({ error: 'Bad Request', hint: usage }, { status: 400, headers: cors });
+  }
+  const fields = (body && typeof body === 'object' ? body : {}) as { site?: unknown; article_prefix?: unknown };
+  const hostname = normalizeHostname(typeof fields.site === 'string' ? fields.site : undefined);
+  if (!hostname) return Response.json({ error: 'site required', hint: usage }, { status: 400, headers: cors });
+  const raw = fields.article_prefix;
+  if (raw === null || raw === '') return { hostname, prefix: null };
+  if (!isValidArticlePrefix(raw)) {
+    return Response.json({ error: 'Invalid article_prefix', hint: `${ARTICLE_PREFIX_HINT} Send null or "" to clear it.` }, { status: 400, headers: cors });
+  }
+  return { hostname, prefix: raw };
+}
+
+async function saveArticlePrefix(env: Env, change: ArticlePrefixChange, cors: Record<string, string>): Promise<Response> {
+  await setArticlePrefix(env.SITE_CONFIG, change.hostname, change.prefix);
+  return Response.json({ site: change.hostname, article_prefix: change.prefix }, { headers: cors });
+}
+
 /**
  * Accepts a bare hostname or an origin URL and returns the site's bare hostname
  * (lowercase, leading `www.` removed, as /track stores it in blob10), or null
@@ -167,6 +228,11 @@ export function normalizeHostname(input: string | undefined): string | null {
  * answers 409 while the env var still lists the origin.
  */
 async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+  if (request.method === 'PATCH') {
+    const change = await parseArticlePrefixPatch(request, cors);
+    return change instanceof Response ? change : saveArticlePrefix(env, change, cors);
+  }
+
   if (request.method === 'GET') {
     return Response.json({ sites: await fetchAllowedOrigins(env) }, { headers: cors });
   }

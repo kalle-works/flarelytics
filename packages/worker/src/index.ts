@@ -31,6 +31,7 @@ import type { Env } from './env';
 import { corsHeaders, dataCorsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
 import { bareHostname } from './hostname';
+import { isValidArticlePrefix, ARTICLE_PREFIX_HINT } from './article-prefix';
 // Named import: esbuild then bundles only the version string, not the
 // whole manifest.
 import { version as VERSION } from '../package.json';
@@ -99,6 +100,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   if (authError) return authError;
   const eventNameParam = url.searchParams.get('event_name') || '';
   const pageParam = url.searchParams.get('page') || '';
+  const prefixParam = url.searchParams.get('prefix') || '';
   const isV1 = url.searchParams.get('v') === '1';
   const filterClauses = parseFilters(url);
 
@@ -197,7 +199,11 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam), filterClauses);
+  if (template.requiresPrefix && !isValidArticlePrefix(prefixParam)) {
+    return Response.json({ error: 'Missing or invalid param: prefix', hint: `Add ?prefix=/a/ (your article path prefix). ${ARTICLE_PREFIX_HINT}` }, { status: 400, headers: cors });
+  }
+
+  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam, prefixParam), filterClauses);
 
   try {
     const response = await fetch(

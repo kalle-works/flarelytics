@@ -204,7 +204,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
       </div>
     </div>
 
-    <!-- Top Articles (hidden if no /a/ paths) -->
+    <!-- Top Articles: only for sites with an article_prefix (set in the Sites panel) -->
     <div id="section-top-stories" class="section" hidden>
       <div class="section-head">
         <h2 class="section-title">Top Articles</h2>
@@ -510,6 +510,7 @@ import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
 import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
 import { signInView, keyLoginErrorMessage } from '../lib/sign-in';
+import { topArticlesQueryParams, parseArticlePrefixInput, ARTICLE_PREFIX_FORMAT_HINT } from '../lib/articles';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
 // of this module's top-level code runs, so there is no race between the
@@ -668,7 +669,7 @@ document.addEventListener('keydown', function(e) {
 
 // ---- Session -----------------------------------------------------------------
 // Derived from /api/auth/me. No secrets stored in the browser.
-// { kind: 'sso'|'api_key', sites: [{site,label}], current, orgs: [{id,name,role}], active_org, role }
+// { kind: 'sso'|'api_key', sites: [{site,label,articlePrefix}], current, orgs: [{id,name,role}], active_org, role }
 var session = { kind: null, sites: [], current: 0, orgs: [], active_org: null, role: null };
 
 var authGate = $('auth-gate');
@@ -686,6 +687,17 @@ var orgDisclosure = createDisclosure($('org-switcher-btn'), $('org-switcher-menu
 
 function canManageSites() {
   return session.role === 'owner' || session.role === 'admin';
+}
+
+// Per-site settings (article prefix): org owners/admins, and API-key sessions,
+// which may configure every site.
+function canEditSiteSettings() {
+  return canManageSites() || session.kind === 'api_key';
+}
+
+function currentArticlePrefix() {
+  var cur = session.sites[session.current];
+  return cur ? cur.articlePrefix : null;
 }
 
 function applySession() {
@@ -779,7 +791,9 @@ function bootstrap(preferSite) {
       session.orgs = me.orgs || [];
       session.active_org = me.active_org || null;
       session.role = me.role || null;
-      session.sites = (me.sites || []).map(function(s) { return { site: s.hostname, label: s.label || s.hostname }; });
+      session.sites = (me.sites || []).map(function(s) {
+        return { site: s.hostname, label: s.label || s.hostname, articlePrefix: s.article_prefix || null };
+      });
 
       renderOrgSwitcher();
 
@@ -1238,19 +1252,39 @@ function fillTopPages(pagesData, eventsData, page) {
   renderPagination('table-pages', page, allPageRows.length);
 }
 
+// Top Articles for the site's article prefix. Without a prefix the panel is
+// hidden and nothing is queried.
+function queryTopStories(tally) {
+  var params = topArticlesQueryParams(currentArticlePrefix());
+  if (!params) return Promise.resolve(null);
+  return guardedFetch(buildQueryUrl(WORKER, 'top-pages-stories', { period: period, site: site, filters: activeFilters, extra: params }), tally);
+}
+
 function fillTopStories(storiesData) {
   var section = $('section-top-stories');
-  var storyRows = rows(storiesData);
-  if (!storyRows.length) {
+  var prefix = currentArticlePrefix();
+  var tbody = document.querySelector('#table-stories tbody');
+  if (!topArticlesQueryParams(prefix)) {
     section.hidden = true;
     clearExport('table-stories');
     return;
   }
   section.hidden = false;
+  if (storiesData == null) {
+    tbody.innerHTML = emptyRow(4, 'Could not load');
+    clearExport('table-stories');
+    return;
+  }
+  var storyRows = rows(storiesData);
+  if (!storyRows.length) {
+    tbody.innerHTML = emptyRow(4, 'No pages under ' + prefix + ' in this period.');
+    clearExport('table-stories');
+    return;
+  }
   var top = storyRows.slice(0, 10);
   registerExport('table-stories', top, [{ key: 'path', label: 'Article' }, { key: 'views', label: 'Views' }, { key: 'visitors', label: 'Visitors' }]);
   var maxViews = Math.max.apply(null, top.map(function(r) { return parseFloat(r.views) || 0; })) || 1;
-  document.querySelector('#table-stories tbody').innerHTML = top.map(function(row) {
+  tbody.innerHTML = top.map(function(row) {
     return renderTopStoryRowHtml(row, Math.round(((parseFloat(row.views) || 0) / maxViews) * 100));
   }).join('');
 }
@@ -1343,7 +1377,7 @@ $('funnel-event-select').addEventListener('change', function() {
 });
 
 // ---- Main load -------------------------------------------------------------
-var MAIN_QUERIES = ['daily-views', 'daily-unique-visitors', 'top-pages-visitors', 'referrers', 'countries', 'custom-events', 'outbound-links', 'utm-campaigns', 'conversion-funnel', 'page-timing', 'devices', 'browsers', 'operating-systems', 'top-pages-stories', 'total-sessions', 'bot-hits', 'bot-hits-total', 'bot-pages', 'bot-daily', 'bot-countries', 'revenue-by-event'];
+var MAIN_QUERIES = ['daily-views', 'daily-unique-visitors', 'top-pages-visitors', 'referrers', 'countries', 'custom-events', 'outbound-links', 'utm-campaigns', 'conversion-funnel', 'page-timing', 'devices', 'browsers', 'operating-systems', 'total-sessions', 'bot-hits', 'bot-hits-total', 'bot-pages', 'bot-daily', 'bot-countries', 'revenue-by-event'];
 
 function setKpi(name, text) {
   document.querySelector('[data-kpi="' + name + '"] .kpi-value').textContent = text;
@@ -1364,7 +1398,9 @@ function loadAll() {
 
   var mainPromise = Promise.all(MAIN_QUERIES.map(function(q) {
     return query(q, tally).then(function(d) { return { q: q, d: d }; });
-  }));
+  }).concat([
+    queryTopStories(tally).then(function(d) { return { q: 'top-pages-stories', d: d }; }),
+  ]));
 
   var comparePromise = Promise.all(['daily-views', 'daily-unique-visitors'].map(function(q) {
     return queryCompare(q, tally).then(function(d) { return { q: q, d: d }; });
@@ -1805,9 +1841,10 @@ function authMessage(err) {
     : 'Your session has expired. Sign in again.';
 }
 
-// Server returns [{hostname,label}].
+// Server returns [{hostname,label,article_prefix?}].
 function renderSitesList() {
   var canManage = canManageSites();
+  var canEditSettings = canEditSiteSettings();
   addSiteForm.hidden = !canManage;
   if (!sitesCache.length) {
     sitesList.innerHTML = '<div class="mono-note site-empty">No sites registered.' + (canManage ? ' Add one below.' : '') + '</div>';
@@ -1817,12 +1854,13 @@ function renderSitesList() {
     var host = s.hostname || s;
     var lbl = s.label || host;
     var confirming = pendingRemove === host;
-    var html = '<div class="site-line"><span class="site-line-name">' + esc(lbl) +
+    var html = '<div class="site-entry"><div class="site-line"><span class="site-line-name">' + esc(lbl) +
       (lbl !== host ? ' <span class="text-muted">' + esc(host) + '</span>' : '') + '</span>';
     if (canManage && !confirming) {
       html += '<button type="button" class="btn btn--sm btn--danger" data-remove="' + esc(host) + '" aria-label="Remove ' + esc(host) + '">REMOVE</button>';
     }
     html += '</div>';
+    html += renderPrefixSetting(host, s.article_prefix || '', canEditSettings);
     if (confirming) {
       html += '<div class="site-confirm" role="alert">' +
         '<p>Remove ' + esc(host) + '? Tracking for this site stops, and the hostname becomes claimable by other organizations.</p>' +
@@ -1831,9 +1869,59 @@ function renderSitesList() {
         '<button type="button" class="btn" data-remove-cancel="' + esc(host) + '">CANCEL</button>' +
         '</div></div>';
     }
-    return html;
+    return html + '</div>';
   }).join('');
 }
+
+// The article prefix decides whether the site gets a Top Articles panel.
+function renderPrefixSetting(host, prefix, editable) {
+  if (!editable) {
+    return prefix ? '<div class="site-setting mono-note">Article prefix: ' + esc(prefix) + '</div>' : '';
+  }
+  var id = 'prefix-' + host.replace(/[^a-z0-9-]/gi, '-');
+  return '<form class="site-setting form-row" data-prefix-form="' + esc(host) + '" novalidate>' +
+    '<label class="mono-label site-setting-label" for="' + id + '">Article prefix</label>' +
+    '<input id="' + id + '" type="text" class="input input--sm" value="' + esc(prefix) + '" placeholder="/blog/" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="sites-error" />' +
+    '<button type="submit" class="btn btn--sm" aria-label="Save article prefix for ' + esc(host) + '">SAVE</button>' +
+    '</form>';
+}
+
+function saveArticlePrefix(host, input) {
+  var parsed = parseArticlePrefixInput(input.value);
+  if (!parsed.ok) {
+    setStatus(sitesError, 'error', ARTICLE_PREFIX_FORMAT_HINT);
+    input.focus();
+    return;
+  }
+  setStatus(sitesError, 'info', 'Saving…');
+  fetchJson(WORKER + '/admin/sites', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site: host, article_prefix: parsed.value }),
+  })
+    .then(function(res) {
+      var prefix = res.article_prefix || null;
+      sitesCache.forEach(function(s) { if (s.hostname === host) s.article_prefix = prefix || undefined; });
+      session.sites.forEach(function(s) { if (s.site === host) s.articlePrefix = prefix; });
+      renderSitesList();
+      setStatus(sitesError, 'info', prefix
+        ? 'Top Articles for ' + host + ' now lists pages under ' + prefix + '.'
+        : 'Article prefix cleared; ' + host + ' no longer shows Top Articles.');
+      if (host === site && !emptyMode) loadAll();
+    })
+    .catch(function(err) {
+      if (err instanceof AuthError && err.status === 401) { showLogin(authMessage(err)); return; }
+      if (err instanceof AuthError) { setStatus(sitesError, 'error', authMessage(err)); return; }
+      setStatus(sitesError, 'error', 'Could not save the article prefix for ' + host + '. Check the format and try again.');
+    });
+}
+
+sitesList.addEventListener('submit', function(e) {
+  var form = e.target.closest('[data-prefix-form]');
+  if (!form) return;
+  e.preventDefault();
+  saveArticlePrefix(form.dataset.prefixForm, form.querySelector('input'));
+});
 
 function removeSite(host) {
   setStatus(sitesError, 'info', 'Removing ' + host + '…');

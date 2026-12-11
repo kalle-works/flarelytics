@@ -171,7 +171,7 @@ X-API-Key: your-api-key
 |---|---|---|
 | `top-pages` | | Most viewed pages |
 | `top-pages-visitors` | | Top pages with views and unique visitor counts |
-| `top-pages-stories` | | Top pages where path starts with `/a/` |
+| `top-pages-stories` | `prefix` (required, e.g. `/a/`) | Top pages under the article path prefix, with views and unique visitors |
 | `daily-views` | | Pageviews per day |
 | `daily-unique-visitors` | | Unique visitors per day (+ total views) |
 | `total-sessions` | | Total sessions in period. A session is a `timing` event, which only fires after >1s of dwell time — pages left immediately aren't counted |

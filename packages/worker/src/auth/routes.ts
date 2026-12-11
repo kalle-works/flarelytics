@@ -21,7 +21,7 @@ import {
   maybeRefreshSession, storeRefreshToken, deleteRefreshToken,
 } from './session-refresh';
 import { activeOrgId, isSameOrigin } from './middleware';
-import { listOwnedSites, listAllowlistedSites } from './sites-store';
+import { listOwnedSites, listAllowlistedSites, withArticlePrefixes } from './sites-store';
 import { hmacSha256, timingSafeEqual } from './crypto';
 
 const CALLBACK_PATH = '/api/auth/oidc/callback';
@@ -61,7 +61,7 @@ export function authCorsHeaders(request: Request, env: AuthEnv): Record<string, 
   const origin = request.headers.get('Origin') || '';
   const allowed = dashboardOrigins(env).includes(origin);
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Max-Age': '86400',
@@ -234,7 +234,7 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
       kind: 'api_key',
       email: '', name: '', picture: '', sub: null,
       orgs: [], active_org: null, role: null,
-      sites: await listAllowlistedSites(env),
+      sites: await withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env)),
     }), { headers: { 'Content-Type': 'application/json', ...cors } });
   }
 
@@ -250,7 +250,7 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
 
   const activeId = activeOrgId(session);
   const active = (session.orgs || []).find((o) => o.id === activeId) || null;
-  const sites = activeId ? await listOwnedSites(env.SITE_CONFIG, activeId) : [];
+  const sites = activeId ? await withArticlePrefixes(env.SITE_CONFIG, await listOwnedSites(env.SITE_CONFIG, activeId)) : [];
 
   const headers = new Headers({ 'Content-Type': 'application/json', ...cors });
   if (refreshCookie) headers.append('Set-Cookie', refreshCookie);

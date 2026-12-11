@@ -423,12 +423,16 @@ body {
   justify-content: space-between;
   gap: 0.75rem;
   padding: 6px 0;
-  border-bottom: 1px solid var(--border);
   font-family: var(--mono);
   font-size: 12px;
   color: var(--ink);
 }
+.site-entry { border-bottom: 1px solid var(--border); }
 .site-empty { padding: 0.5rem 0; }
+.site-setting { align-items: center; padding: 0 0 0.5rem; }
+.site-setting-label { flex: 0 0 auto; }
+.site-setting .input { flex: 0 1 200px; min-width: 120px; }
+.input--sm { min-height: 28px; font-size: 12px; }
 .site-confirm {
   margin: 0.5rem 0;
   padding: 0.75rem;

@@ -66,8 +66,10 @@ export function injectFilters(sql: string, filterClauses: string): string {
 // Query templates
 export const QUERY_TEMPLATES: Record<string, {
   description: string;
-  sql: (ds: string, p: string, site: string, eventName: string, page: string) => string;
+  sql: (ds: string, p: string, site: string, eventName: string, page: string, prefix?: string) => string;
   requiresPage?: boolean;
+  /** Needs a validated ?prefix= article path (see isValidArticlePrefix) */
+  requiresPrefix?: boolean;
   /** Filter keys this query cannot honour; the handler answers 400 instead of returning wrong data */
   unsupportedFilters?: string[];
   /** Live queries ignore the period param and use hardcoded short intervals */
@@ -232,13 +234,16 @@ export const QUERY_TEMPLATES: Record<string, {
     `,
   },
   'top-pages-stories': {
-    description: 'Top story pages (path starts with /a/) with views and unique visitors',
-    sql: (ds, p, site) => `
+    description: 'Top article pages under ?prefix= (required, e.g. /a/ or /blog/) with views and unique visitors',
+    requiresPrefix: true,
+    // startsWith, not LIKE: Analytics Engine documents no LIKE escape, and `_`
+    // in a valid prefix would otherwise match any character.
+    sql: (ds, p, site, _eventName, _page, prefix) => `
       SELECT blob1 AS path,
         SUM(_sample_interval * double1) AS views,
         COUNT(DISTINCT blob9) AS visitors
       FROM ${ds}
-      WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'pageview' AND blob10 = '${site}' AND blob1 LIKE '/a/%'
+      WHERE timestamp > NOW() - INTERVAL ${p} AND blob4 = 'pageview' AND blob10 = '${site}' AND startsWith(blob1, '${prefix}')
       GROUP BY path ORDER BY views DESC LIMIT 20
     `,
   },

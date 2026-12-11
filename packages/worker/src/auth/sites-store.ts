@@ -11,6 +11,7 @@
  *   org:<orgId>:sites        → [{hostname,label}]   verified sites an org can query
  *   site_owner:<hostname>    → orgId                 global exclusive owner
  *   site_claim:<orgId>:<host>→ token                 pending (unverified) claim
+ *   site_settings:<hostname> → {article_prefix}      per-site dashboard settings
  *   allowed_origins          → string[]              runtime part of the /track CORS
  *                                                    list (see allowed-origins.ts)
  *
@@ -30,6 +31,7 @@
 import { base64urlEncode, randomBytes } from './crypto';
 import { addKvAllowedOrigins, removeKvAllowedOrigins, assertKvAllowedOriginsWritable, fetchAllowedOrigins } from '../allowed-origins';
 import { bareHostname } from '../hostname';
+import { isValidArticlePrefix } from '../article-prefix';
 
 const CLAIM_TTL_SECS = 30 * 24 * 60 * 60; // pending claims expire after 30 days
 const TXT_RECORD_NAME = (hostname: string) => `_flarelytics.${hostname}`;
@@ -41,6 +43,11 @@ export interface OrgSite {
   label: string;
 }
 
+/** A site as the dashboard receives it: article_prefix only when one is set. */
+export interface SiteWithSettings extends OrgSite {
+  article_prefix?: string;
+}
+
 export interface PendingClaim {
   pending: true;
   hostname: string;
@@ -50,6 +57,36 @@ export interface PendingClaim {
 function orgKey(orgId: string): string { return `org:${orgId}:sites`; }
 function ownerKey(hostname: string): string { return `site_owner:${hostname}`; }
 function claimKey(orgId: string, hostname: string): string { return `site_claim:${orgId}:${hostname}`; }
+function settingsKey(hostname: string): string { return `site_settings:${hostname}`; }
+
+/**
+ * The site's article path prefix, or null when none is set. A stored value
+ * that no longer validates reads as unset, so it can never reach SQL.
+ */
+export async function getArticlePrefix(kv: KVNamespace, hostname: string): Promise<string | null> {
+  if (!kv || !hostname) return null;
+  const raw = await kv.get(settingsKey(bareHostname(hostname)));
+  if (!raw) return null;
+  try {
+    const prefix = (JSON.parse(raw) as { article_prefix?: unknown })?.article_prefix;
+    return isValidArticlePrefix(prefix) ? prefix : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Store (or, with null, clear) the site's article prefix. The caller validates it and checks authorization. */
+export async function setArticlePrefix(kv: KVNamespace, hostname: string, prefix: string | null): Promise<void> {
+  const key = settingsKey(bareHostname(hostname));
+  if (prefix === null) await kv.delete(key);
+  else await kv.put(key, JSON.stringify({ article_prefix: prefix }));
+}
+
+/** Attach each site's article_prefix (omitted when unset) for the dashboard. */
+export async function withArticlePrefixes(kv: KVNamespace, sites: OrgSite[]): Promise<SiteWithSettings[]> {
+  const prefixes = await Promise.all(sites.map((s) => getArticlePrefix(kv, s.hostname)));
+  return sites.map((s, i) => (prefixes[i] ? { ...s, article_prefix: prefixes[i] as string } : s));
+}
 
 /** List the verified sites an org can query. Empty array when none. */
 export async function listSites(kv: KVNamespace, orgId: string): Promise<OrgSite[]> {
@@ -177,7 +214,11 @@ export async function removeSite(kv: KVNamespace, orgId: string, hostname: strin
   const listed = await listSites(kv, orgId);
   const wasListed = listed.some((s) => s.hostname === hostname);
   const owned = (await siteOwner(kv, hostname)) === orgId;
-  if (owned) await kv.delete(ownerKey(hostname));
+  if (owned) {
+    await kv.delete(ownerKey(hostname));
+    // Settings belong to the owner; whoever claims the hostname next starts clean.
+    await kv.delete(settingsKey(hostname));
+  }
   // Release on "no bare owner key left", not on "released in this call", so a
   // retry after a failure releases too. Requiring a stake (owned or listed)
   // keeps an org from revoking origins of a site it never had, such as one

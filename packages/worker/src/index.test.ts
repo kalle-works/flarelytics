@@ -796,6 +796,36 @@ describe('GET /config', () => {
   });
 });
 
+describe('GET /query?q=top-pages-stories (article prefix)', () => {
+  function storiesReq(qs: string): Request {
+    return new Request(`https://worker.test/query?q=top-pages-stories&site=kiiru.fi${qs}`, { headers: { 'X-API-Key': 'test-key' } });
+  }
+
+  it('answers 400 with a hint when ?prefix= is missing or invalid, without running SQL', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const qs of ['', '&prefix=%2Fa%25%2F', '&prefix=%2Fa']) {
+        const res = await worker.fetch(storiesReq(qs), makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' }), {} as ExecutionContext);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toHaveProperty('hint');
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('filters on the given prefix literally: `_` is not a wildcard', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      const res = await worker.fetch(storiesReq('&prefix=%2Fnews_fi%2F'), makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' }), {} as ExecutionContext);
+      expect(res.status).toBe(200);
+      const sql = String(fetchMock.mock.calls[0][1]?.body);
+      expect(sql).toContain("startsWith(blob1, '/news_fi/')");
+      expect(sql).not.toMatch(/LIKE/i);
+    } finally { fetchMock.mockRestore(); }
+  });
+});
+
 describe('GET /query?q=new-vs-returning', () => {
   it('returns 400 (query removed: cannot work with a daily-rotating visitor hash)', async () => {
     const res = await worker.fetch(
@@ -1490,6 +1520,79 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
     expect(res.status).toBe(403);
   });
 
+});
+
+// ── Per-site article prefix (PATCH /admin/sites) ─────────────────────────────
+describe('PATCH /admin/sites article_prefix', () => {
+  const SECRET = 'test-session-secret-at-least-32-chars-long';
+  const ORIGIN = 'https://app.flarelytics.dev';
+
+  function authEnv() {
+    return makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: ORIGIN, ADMIN_EMAILS: 'kalle@kalle.works' });
+  }
+  async function cookieFor(opts: Parameters<typeof createSessionCookie>[0]): Promise<string> {
+    const { cookieHeader } = await createSessionCookie(opts);
+    return cookieHeader.split(';')[0];
+  }
+  async function seedOwned(env: ReturnType<typeof authEnv>, orgId: string, host: string) {
+    await env.SITE_CONFIG.put(`org:${orgId}:sites`, JSON.stringify([{ hostname: host, label: host }]));
+    await env.SITE_CONFIG.put(`site_owner:${host}`, orgId);
+  }
+  function patch(body: unknown, headers: Record<string, string>): Request {
+    return new Request('https://worker.test/admin/sites', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+  }
+  async function meSites(env: ReturnType<typeof authEnv>, cookie: string) {
+    const res = await worker.fetch(new Request('https://worker.test/api/auth/me', { headers: { Cookie: cookie } }), env, {} as ExecutionContext);
+    return ((await res.json()) as { sites: { hostname: string; article_prefix?: string }[] }).sites;
+  }
+
+  it('an org admin sets and clears the prefix of an owned site, and /api/auth/me reports it', async () => {
+    const env = authEnv();
+    await seedOwned(env, 'org-a', 'kiiru.fi');
+    const cookie = await cookieFor({
+      email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'admin' }]), active_org: 'org-a', secret: SECRET,
+    });
+    const set = await worker.fetch(patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: cookie, Origin: ORIGIN }), env, {} as ExecutionContext);
+    expect(set.status).toBe(200);
+    expect(await meSites(env, cookie)).toEqual([{ hostname: 'kiiru.fi', label: 'kiiru.fi', article_prefix: '/a/' }]);
+
+    const clear = await worker.fetch(patch({ site: 'kiiru.fi', article_prefix: null }, { Cookie: cookie, Origin: ORIGIN }), env, {} as ExecutionContext);
+    expect(clear.status).toBe(200);
+    expect(await meSites(env, cookie)).toEqual([{ hostname: 'kiiru.fi', label: 'kiiru.fi' }]);
+  });
+
+  it('refuses a member, a request without a dashboard origin, a site of another org, and an invalid prefix', async () => {
+    const env = authEnv();
+    await seedOwned(env, 'org-a', 'kiiru.fi');
+    await env.SITE_CONFIG.put('site_owner:theirs.com', 'org-b');
+    const member = await cookieFor({
+      email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'member' }]), active_org: 'org-a', secret: SECRET,
+    });
+    const admin = await cookieFor({
+      email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'admin' }]), active_org: 'org-a', secret: SECRET,
+    });
+    const cases: Array<[string, Request, number]> = [
+      ['member', patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: member, Origin: ORIGIN }), 403],
+      ['no origin', patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: admin }), 403],
+      ['foreign origin', patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { Cookie: admin, Origin: 'https://evil.example' }), 403],
+      ['other org site', patch({ site: 'theirs.com', article_prefix: '/a/' }, { Cookie: admin, Origin: ORIGIN }), 403],
+      ['wildcard prefix', patch({ site: 'kiiru.fi', article_prefix: '/a%/' }, { Cookie: admin, Origin: ORIGIN }), 400],
+    ];
+    for (const [label, req, status] of cases) {
+      expect((await worker.fetch(req, env, {} as ExecutionContext)).status, label).toBe(status);
+    }
+    expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+    expect(await env.SITE_CONFIG.get('site_settings:theirs.com')).toBeNull();
+  });
+
+  it('X-API-Key can set the prefix of any site (the deploy-time path for existing sites)', async () => {
+    const env = authEnv();
+    const res = await worker.fetch(patch({ site: 'kiiru.fi', article_prefix: '/a/' }, { 'X-API-Key': 'test-key' }), env, {} as ExecutionContext);
+    expect(res.status).toBe(200);
+    expect(JSON.parse((await env.SITE_CONFIG.get('site_settings:kiiru.fi'))!)).toEqual({ article_prefix: '/a/' });
+  });
 });
 
 // ── API-key dashboard sessions (self-hosted, no OIDC) ────────────────────────
