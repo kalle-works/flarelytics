@@ -32,7 +32,7 @@ npx wrangler secret put CF_API_TOKEN     # CF API token (Analytics Engine read)
 npx wrangler secret put CF_ACCOUNT_ID    # your CF account ID
 ```
 
-> **Quick setup:** Run `bash setup.sh` in the worker directory for an interactive guided setup that configures everything automatically.
+> **Quick setup:** Run `bash setup.sh` in the worker directory. It builds `create-flarelytics` from this checkout and runs it: you answer a few prompts, and it creates the KV namespace, sets the secrets, deploys and checks `/health`. The deploy project goes to `packages/worker/self-host` (gitignored); run the script again to update the worker.
 
 ### 2. Add the tracking script
 

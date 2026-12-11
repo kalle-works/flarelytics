@@ -1,7 +1,9 @@
 name: Release
 
-# release-please opens one release PR per package from Conventional Commits.
-# Merging a release PR creates the tag and GitHub release, and the publish jobs
+# release-please opens one combined release PR for all packages from
+# Conventional Commits (the node-workspace plugin merges them, so packages
+# that depend on each other are bumped together).
+# Merging the release PR creates the tags and GitHub releases, and the publish jobs
 # below run in this same workflow: tags and releases created with GITHUB_TOKEN
 # do not trigger other workflows, so a separate tag-triggered publish workflow
 # would never start.
@@ -111,10 +113,8 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: npm ci
-      - run: npm run build
-        working-directory: packages/create-flarelytics
-      - run: npm run test
-        working-directory: packages/create-flarelytics
+      # prepublishOnly rebuilds and tests through turbo (tracker first, then
+      # the bundled worker), so the tarball always carries the worker at this ref.
       - run: npm publish --access public
         working-directory: packages/create-flarelytics
         env:

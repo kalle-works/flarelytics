@@ -1,46 +1,34 @@
-export interface TokenValidation {
-  valid: boolean;
-  error?: string;
-}
-
-export interface AccountValidation {
-  valid: boolean;
-  name?: string;
-  error?: string;
-}
-
-export async function validateToken(token: string): Promise<TokenValidation> {
+/**
+ * Checks that an API token can do what the worker uses it for: run SQL against
+ * Analytics Engine in the given account. This exercises the exact permission
+ * (Account > Account Analytics > Read) and works for both user and
+ * account-owned tokens, which a /tokens/verify call does not.
+ */
+export async function checkAnalyticsEngineAccess(
+  token: string,
+  accountId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  let response: Response;
   try {
-    const response = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
+    response = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`, {
+      method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
+      body: 'SHOW TABLES',
+      signal: AbortSignal.timeout(15_000),
     });
-    const data = await response.json() as { success: boolean; result?: { status: string }; errors?: Array<{ message: string }> };
-
-    if (data.success && data.result?.status === 'active') {
-      return { valid: true };
-    }
-
-    const message = data.errors?.[0]?.message || 'Token is not active';
-    return { valid: false, error: message };
   } catch (err) {
-    return { valid: false, error: `Network error: ${(err as Error).message}` };
+    return { ok: false, error: `Could not reach the Cloudflare API: ${(err as Error).message}` };
   }
-}
+  if (response.ok) return { ok: true };
 
-export async function validateAccount(token: string, accountId: string): Promise<AccountValidation> {
+  const body = await response.text().catch(() => '');
+  let message = body.trim().slice(0, 300);
   try {
-    const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await response.json() as { success: boolean; result?: { name: string }; errors?: Array<{ message: string }> };
-
-    if (data.success && data.result?.name) {
-      return { valid: true, name: data.result.name };
-    }
-
-    const message = data.errors?.[0]?.message || 'Account not found or token lacks permission';
-    return { valid: false, error: message };
-  } catch (err) {
-    return { valid: false, error: `Network error: ${(err as Error).message}` };
+    const parsed = JSON.parse(body) as { errors?: Array<{ message?: string }> };
+    message = parsed.errors?.map((e) => e.message).filter(Boolean).join('; ') || message;
+  } catch {
+    // Not JSON: keep the raw text.
   }
+  return { ok: false, error: `HTTP ${response.status}${message ? `: ${message}` : ''}` };
 }

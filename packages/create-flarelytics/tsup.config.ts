@@ -8,6 +8,7 @@ export default defineConfig({
   banner: { js: '#!/usr/bin/env node' },
   clean: true,
   bundle: true,
-  // Don't externalize dependencies — bundle everything for npx
-  noExternal: [/@clack/, 'picocolors'],
+  // Bundle every dependency so `npm create flarelytics` installs nothing
+  // beyond this package.
+  noExternal: [/.*/],
 });
