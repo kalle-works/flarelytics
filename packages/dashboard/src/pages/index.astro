@@ -97,8 +97,8 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
         <form id="add-site-form" class="form-row" novalidate>
           <label class="sr-only" for="new-origin">Site hostname</label>
           <input id="new-origin" type="text" class="input" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com" />
-          <label class="sr-only" for="new-label">Label (optional)</label>
-          <input id="new-label" type="text" class="input" autocomplete="off" placeholder="label (optional)" />
+          <label class="sr-only" for="new-label" data-site-label>Label (optional)</label>
+          <input id="new-label" type="text" class="input" autocomplete="off" placeholder="label (optional)" data-site-label />
           <button type="submit" class="btn btn--dark">Add site</button>
         </form>
         <p id="sites-error" class="form-status" role="status" hidden></p>
@@ -512,6 +512,7 @@ import { normalizeHostname } from '../lib/hostname';
 import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
 import { signInView, keyLoginErrorMessage, canUseKeySignIn, meAuthFailureMessage } from '../lib/sign-in';
 import { topArticlesQueryParams, parseArticlePrefixInput, ARTICLE_PREFIX_FORMAT_HINT } from '../lib/articles';
+import { addSiteBody, siteLabelsSupported } from '../lib/sites';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
 // of this module's top-level code runs, so there is no race between the
@@ -1848,11 +1849,12 @@ function authMessage(err) {
 function renderSitesList() {
   var canManage = canManageSites();
   addSiteForm.hidden = !canManage;
+  addSiteForm.querySelectorAll('[data-site-label]').forEach(function(el) { el.hidden = !siteLabelsSupported(session.kind); });
   if (!sitesCache.length) {
     sitesList.innerHTML = '<div class="mono-note site-empty">No sites registered.' + (canManage ? ' Add one below.' : '') + '</div>';
     return;
   }
-  sitesList.innerHTML = sitesCache.map(function(s) {
+  sitesList.innerHTML = sitesCache.map(function(s, i) {
     var host = s.hostname || s;
     var lbl = s.label || host;
     var confirming = pendingRemove === host;
@@ -1862,7 +1864,7 @@ function renderSitesList() {
       html += '<button type="button" class="btn btn--sm btn--danger" data-remove="' + esc(host) + '" aria-label="Remove ' + esc(host) + '">REMOVE</button>';
     }
     html += '</div>';
-    html += renderPrefixSetting(host, s.article_prefix || '', canManage);
+    html += renderPrefixSetting(host, s.article_prefix || '', canManage, 'site-prefix-' + i);
     if (confirming) {
       html += '<div class="site-confirm" role="alert">' +
         '<p>Remove ' + esc(host) + '? Tracking for this site stops' + (session.kind === 'api_key' ? '.' : ', and the hostname becomes claimable by other organizations.') + '</p>' +
@@ -1876,11 +1878,12 @@ function renderSitesList() {
 }
 
 // The article prefix decides whether the site gets a Top Articles panel.
-function renderPrefixSetting(host, prefix, editable) {
+// `id` is unique per row (index-based): hostnames like a.b.com and a-b.com
+// would collide once reduced to id-safe characters.
+function renderPrefixSetting(host, prefix, editable, id) {
   if (!editable) {
     return prefix ? '<div class="site-setting mono-note">Article prefix: ' + esc(prefix) + '</div>' : '';
   }
-  var id = 'prefix-' + host.replace(/[^a-z0-9-]/gi, '-');
   return '<form class="site-setting form-row" data-prefix-form="' + esc(host) + '" novalidate>' +
     '<label class="mono-label site-setting-label" for="' + id + '">Article prefix</label>' +
     '<input id="' + id + '" type="text" class="input input--sm" value="' + esc(prefix) + '" placeholder="/blog/" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="sites-error" />' +
@@ -2019,7 +2022,7 @@ function claimSite(hostname, label, statusEl, onDone) {
   fetch(WORKER + '/admin/sites', {
     method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ hostname: hostname, label: label || hostname }),
+    body: JSON.stringify(addSiteBody(session.kind, hostname, label)),
   })
     .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) { return { status: r.status, body: d }; }); })
     .then(function(res) {
@@ -2046,7 +2049,7 @@ function renderVerify(v, hostname, label, statusEl, onDone) {
     fetch(WORKER + '/admin/sites/verify', {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hostname: hostname, label: label || hostname }),
+      body: JSON.stringify(addSiteBody(session.kind, hostname, label)),
     })
       .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) { return { status: r.status, body: d }; }); })
       .then(function(res) {
