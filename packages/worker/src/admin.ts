@@ -9,7 +9,7 @@ import { isSameOrigin, canManage, activeOrgId, isAdminEmail } from './auth/middl
 import { dashboardOrigins } from './auth/routes';
 import {
   listOwnedSites, listAllowlistedSites, claimSite, verifySite, removeSite,
-  withArticlePrefixes, setArticlePrefix, siteOrigins,
+  withArticlePrefixes, setArticlePrefix, siteOrigins, siteOwner,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
@@ -302,6 +302,7 @@ async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<s
   // DELETE. Always drop the KV copy: older releases copied the whole env
   // list into KV, and that copy would keep an origin allowed after it is
   // removed from wrangler.toml.
+  const wasInKv = (await readKvAllowedOrigins(env.SITE_CONFIG)).includes(origin);
   await removeKvAllowedOrigins(env.SITE_CONFIG, [origin]);
   const sites = await fetchAllowedOrigins(env);
   if (envAllowedOrigins(env).includes(origin)) {
@@ -311,10 +312,13 @@ async function handleAdminSitesLegacy(request: Request, env: Env, cors: Record<s
       sites,
     }, { status: 409, headers: cors });
   }
-  // The site's settings go with its last origin: once /track no longer
-  // accepts it, whoever owns the hostname next starts clean.
+  // The site's settings go with its last origin: once this call removed the
+  // last one, /track no longer accepts the site and whoever adds it next
+  // starts clean. An org-owned site keeps them: they belong to the owner,
+  // and removeSite/verifySite manage them.
   const hostname = siteHostnameOfOrigin(origin);
-  if (hostname && !sites.some((o) => siteHostnameOfOrigin(o) === hostname)) {
+  if (wasInKv && hostname && !sites.some((o) => siteHostnameOfOrigin(o) === hostname)
+    && !(await siteOwner(env.SITE_CONFIG, hostname))) {
     await setArticlePrefix(env.SITE_CONFIG, hostname, null);
   }
   return Response.json({ sites }, { headers: cors });

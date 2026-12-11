@@ -1824,6 +1824,23 @@ describe('API-key login → dashboard session', () => {
 // length, differing only in the last byte — a key that would defeat a naive
 // early-exit === comparison's timing signal but must still be rejected.
 describe('X-API-Key DELETE /admin/sites and site settings', () => {
+  const del = (env: ReturnType<typeof makeEnv>, origin: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+    method: 'DELETE', headers: { 'X-API-Key': 'test-key', 'Content-Type': 'application/json' }, body: JSON.stringify({ origin }),
+  }), env, {} as ExecutionContext);
+
+  it('keeps the settings of an org-owned site, and when nothing was removed', async () => {
+    const env = makeEnv({ ALLOWED_ORIGINS: 'https://example.com' });
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://owned.com']));
+    await env.SITE_CONFIG.put('site_owner:owned.com', 'org-a');
+    await env.SITE_CONFIG.put('site_settings:owned.com', JSON.stringify({ article_prefix: '/a/' }));
+    await env.SITE_CONFIG.put('site_settings:never-listed.com', JSON.stringify({ article_prefix: '/b/' }));
+
+    expect((await del(env, 'https://owned.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:owned.com')).not.toBeNull();
+    expect((await del(env, 'https://never-listed.com')).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:never-listed.com')).not.toBeNull();
+  });
+
   it('clears a site\'s settings when its last allowlisted origin is removed', async () => {
     const env = makeEnv({ ALLOWED_ORIGINS: 'https://example.com' });
     await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://gone.com', 'https://www.gone.com']));
