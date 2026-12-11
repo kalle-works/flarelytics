@@ -51,7 +51,7 @@ Run the CLI again with a newer version, pointing at the same directory:
 npm create flarelytics@latest my-analytics
 ```
 
-It swaps in the new `worker/index.js`, rebuilds `wrangler.toml` from the new template and deploys. It keeps your worker name, account, dataset, origins, KV namespace, routes, `workers_dev` setting and extra vars. Existing secrets, including your API key, are left alone. The CLI only adds secrets that the new worker needs and your worker doesn't have yet. If the CLI ships an older worker than the one deployed, it asks before downgrading.
+It swaps in the new `worker/index.js`, rebuilds `wrangler.toml` from the new template and deploys. It keeps your worker name, account, dataset, origins, KV namespace, routes, `workers_dev` setting and extra vars. It leaves existing secrets alone, including your API key, and only adds secrets that the new worker needs and your worker doesn't have yet. If the CLI ships an older worker than the one deployed, it asks before downgrading.
 
 To change the allowed origins, edit `ALLOWED_ORIGINS` in `wrangler.toml` and re-run, or run `npx wrangler deploy` in the directory.
 
