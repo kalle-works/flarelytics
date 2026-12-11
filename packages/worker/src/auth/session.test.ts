@@ -15,7 +15,7 @@ function reqWithCookie(header: string): Request {
 describe('buildOrgList / personalOrg', () => {
   it('always puts the personal workspace first', () => {
     const list = buildOrgList('user-123', [{ id: 'org-a', name: 'Acme', role: 'admin' }]);
-    expect(list[0]).toEqual({ id: 'user-123', name: 'Henkilökohtainen', role: 'owner' });
+    expect(list[0]).toEqual({ id: 'user-123', name: 'Personal', role: 'owner' });
     expect(list[1]).toEqual({ id: 'org-a', name: 'Acme', role: 'admin' });
   });
 
@@ -33,7 +33,7 @@ describe('buildOrgList / personalOrg', () => {
   });
 
   it('personalOrg uses sub as id with owner role', () => {
-    expect(personalOrg('s')).toEqual({ id: 's', name: 'Henkilökohtainen', role: 'owner' });
+    expect(personalOrg('s')).toEqual({ id: 's', name: 'Personal', role: 'owner' });
   });
 });
 

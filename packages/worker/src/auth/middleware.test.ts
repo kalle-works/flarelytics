@@ -9,7 +9,7 @@ function session(over: Partial<SessionPayload> = {}): SessionPayload {
   return {
     sid: 's', email: 'a@b.c', name: '', picture: '', sub: 'u1',
     orgs: [
-      { id: 'u1', name: 'Henkilökohtainen', role: 'owner' },
+      { id: 'u1', name: 'Personal', role: 'owner' },
       { id: 'org-a', name: 'Acme', role: 'member' },
     ],
     active_org: 'u1', orgs_refreshed_at: 0, iat: 0, exp: 9999999999,

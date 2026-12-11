@@ -99,7 +99,7 @@ function dashboardRedirect(env: AuthEnv, returnTo: string): string {
 export async function handleLogin(request: Request, env: AuthEnv): Promise<Response> {
   const { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, SESSION_SECRET: secret } = env;
   if (!issuer || !clientId || !secret) {
-    return new Response('SSO ei ole konfiguroitu', { status: 503 });
+    return new Response('SSO is not configured', { status: 503 });
   }
   const redirectUri = env.OIDC_REDIRECT_URI || originOf(request) + CALLBACK_PATH;
   const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
@@ -118,7 +118,7 @@ export async function handleLogin(request: Request, env: AuthEnv): Promise<Respo
 export async function handleCallback(request: Request, env: AuthEnv): Promise<Response> {
   const { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: clientSecret, SESSION_SECRET: secret } = env;
   if (!issuer || !clientId || !secret) {
-    return new Response('SSO ei ole konfiguroitu', { status: 503 });
+    return new Response('SSO is not configured', { status: 503 });
   }
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
@@ -132,11 +132,11 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
     return new Response(msg, { status, headers: h });
   }
 
-  if (errorParam) return errResponse('Kirjautuminen peruutettu: ' + errorParam);
-  if (!code || !state) return errResponse('Virheellinen callback-pyyntö');
+  if (errorParam) return errResponse('Login cancelled: ' + errorParam);
+  if (!code || !state) return errResponse('Invalid callback request');
 
   const flow = await readOidcFlowCookie(request, secret);
-  if (!flow || flow.state !== state) return errResponse('Istunto vanhentunut tai CSRF-virhe');
+  if (!flow || flow.state !== state) return errResponse('Session expired or CSRF check failed');
 
   let idToken: string | undefined, grantedScope = '', refreshToken: string | null = null;
   try {
@@ -146,27 +146,27 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
     grantedScope = tokens.scope || '';
     refreshToken = tokens.refresh_token || null;
   } catch (e) {
-    return errResponse('Token-vaihto epäonnistui: ' + (e as Error).message, 502);
+    return errResponse('Token exchange failed: ' + (e as Error).message, 502);
   }
 
   let claims;
   try {
     claims = await verifyIdToken({ idToken: idToken as string, issuer, clientId, expectedNonce: flow.nonce });
   } catch (e) {
-    return errResponse('ID-token virheellinen: ' + (e as Error).message, 401);
+    return errResponse('Invalid ID token: ' + (e as Error).message, 401);
   }
 
   const { name, picture, sub } = claims;
   // Only a provider-verified address goes into the session (it gates ADMIN_EMAILS).
   const email = verifiedEmail(claims);
-  if (!sub) return errResponse('ID-token ilman subjektia', 401);
+  if (!sub) return errResponse('ID token has no subject', 401);
 
   // Fail-safe: if the orgs scope was not granted the org model is misconfigured.
   // Don't read that as "0 organizations" — distinguish a non-granted scope from a
   // genuinely empty membership.
   const orgsGranted = grantedScope.split(/\s+/).includes('orgs');
   if (!orgsGranted) {
-    return errResponse('Organisaatiotuki ei ole konfiguroitu (orgs-scope puuttuu)', 503);
+    return errResponse('Organization support is not configured (orgs scope missing)', 503);
   }
 
   const orgs = buildOrgList(sub, Array.isArray(claims.orgs) ? claims.orgs : []);
@@ -227,7 +227,7 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
     session = r.session as typeof session;
     refreshCookie = r.cookieHeader;
   } catch (e) {
-    console.warn('[auth/me] refresh ohitettu:', (e as Error).message);
+    console.warn('[auth/me] refresh skipped:', (e as Error).message);
   }
 
   const activeId = activeOrgId(session);
@@ -265,9 +265,9 @@ export async function handleSwitchOrg(request: Request, env: AuthEnv): Promise<R
   if (!session) return jsonError('Unauthorized', 401, cors);
 
   let body: { org_id?: string };
-  try { body = await request.json(); } catch { return jsonError('Virheellinen pyyntö', 400, cors); }
+  try { body = await request.json(); } catch { return jsonError('Invalid request', 400, cors); }
   const targetId = body && body.org_id;
-  if (!targetId) return jsonError('org_id puuttuu', 400, cors);
+  if (!targetId) return jsonError('org_id required', 400, cors);
 
   const target = (session.orgs || []).find((o) => o.id === targetId);
   if (!target) return jsonError('Forbidden', 403, cors); // no membership → no existence hint

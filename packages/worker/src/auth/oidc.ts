@@ -110,7 +110,7 @@ export async function buildOidcFlowCookie(
   { state, nonce, verifier, returnTo, secret }:
   { state: string; nonce: string; verifier: string; returnTo?: string; secret: string },
 ): Promise<string> {
-  if (!secret) throw new Error('SESSION_SECRET puuttuu');
+  if (!secret) throw new Error('SESSION_SECRET is not set');
   const payload: OidcFlowState = { state, nonce, verifier, return_to: returnTo || '/', iat: Math.floor(Date.now() / 1000) };
   const payloadB64 = base64urlEncode(utf8ToBytes(JSON.stringify(payload)));
   const mac = await hmacSha256(secret, payloadB64);
@@ -177,7 +177,7 @@ export async function exchangeCode(
     throw new Error(`OIDC /token ${res.status}: ${text.slice(0, 200)}`);
   }
   const data = await res.json() as OidcTokens;
-  if (!data.id_token) throw new Error('OIDC /token vastaus ilman id_token');
+  if (!data.id_token) throw new Error('OIDC /token response has no id_token');
   return data;
 }
 
@@ -200,7 +200,7 @@ export async function refreshTokens(
     throw new Error(`OIDC refresh ${res.status}: ${text.slice(0, 200)}`);
   }
   const data = await res.json() as OidcTokens;
-  if (!data.access_token) throw new Error('refresh-vastaus ilman access_token');
+  if (!data.access_token) throw new Error('refresh response has no access_token');
   return data;
 }
 
@@ -211,7 +211,7 @@ export async function refreshTokens(
  */
 export async function fetchUserinfo(issuer: string, accessToken: string): Promise<OidcClaims> {
   const disc = await fetchDiscovery(issuer);
-  if (!disc.userinfo_endpoint) throw new Error('discovery ilman userinfo_endpoint');
+  if (!disc.userinfo_endpoint) throw new Error('discovery document has no userinfo_endpoint');
   const res = await fetch(disc.userinfo_endpoint, {
     headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
   });
@@ -236,28 +236,28 @@ export async function verifyIdToken(
   { idToken: string; issuer: string; clientId: string; expectedNonce?: string },
 ): Promise<OidcClaims> {
   const parts = idToken.split('.');
-  if (parts.length !== 3) throw new Error('id_token: ei JWS Compact -muotoa');
+  if (parts.length !== 3) throw new Error('id_token: not in JWS Compact format');
   const [headerB64, payloadB64, sigB64] = parts;
   let header: { alg?: string; kid?: string }, payload: OidcClaims;
   try {
     header = JSON.parse(bytesToUtf8(base64urlDecode(headerB64)));
     payload = JSON.parse(bytesToUtf8(base64urlDecode(payloadB64)));
-  } catch { throw new Error('id_token: header/payload ei JSON'); }
-  if (header.alg !== 'ES256') throw new Error(`id_token: vain ES256 sallittu, sai ${header.alg}`);
+  } catch { throw new Error('id_token: header or payload is not JSON'); }
+  if (header.alg !== 'ES256') throw new Error(`id_token: only ES256 is allowed, got ${header.alg}`);
   const disc = await fetchDiscovery(issuer);
   const jwk = await findSigningKey(disc.jwks_uri, header.kid);
   const sig = base64urlDecode(sigB64);
-  if (sig.length !== 64) throw new Error('id_token: ES256-allekirjoituksen pitää olla 64 tavua');
+  if (sig.length !== 64) throw new Error('id_token: ES256 signature must be 64 bytes');
   const ok = await verifyEs256(jwk, `${headerB64}.${payloadB64}`, sig);
-  if (!ok) throw new Error('id_token: allekirjoitus virheellinen');
+  if (!ok) throw new Error('id_token: invalid signature');
   const now = Math.floor(Date.now() / 1000);
   const expectedIss = trimSlash(issuer);
-  if (trimSlash(payload.iss || '') !== expectedIss) throw new Error(`id_token: iss virheellinen (${payload.iss})`);
+  if (trimSlash(payload.iss || '') !== expectedIss) throw new Error(`id_token: invalid iss (${payload.iss})`);
   const audOk = Array.isArray(payload.aud) ? payload.aud.includes(clientId) : payload.aud === clientId;
-  if (!audOk) throw new Error('id_token: aud ei vastaa client_id:tä');
-  if (typeof payload.exp !== 'number' || payload.exp + CLOCK_SKEW_SECS < now) throw new Error('id_token: vanhentunut');
-  if (typeof payload.iat === 'number' && payload.iat - CLOCK_SKEW_SECS > now) throw new Error('id_token: iat tulevaisuudessa');
-  if (expectedNonce && payload.nonce !== expectedNonce) throw new Error('id_token: nonce ei täsmää');
+  if (!audOk) throw new Error('id_token: aud does not match client_id');
+  if (typeof payload.exp !== 'number' || payload.exp + CLOCK_SKEW_SECS < now) throw new Error('id_token: expired');
+  if (typeof payload.iat === 'number' && payload.iat - CLOCK_SKEW_SECS > now) throw new Error('id_token: iat is in the future');
+  if (expectedNonce && payload.nonce !== expectedNonce) throw new Error('id_token: nonce mismatch');
   return payload;
 }
 
