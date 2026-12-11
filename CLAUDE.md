@@ -136,7 +136,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 43 queries available via `GET /query?q=<name>&period=<period>&site=<hostname>`:
 
-**Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories` (?prefix=, required), `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
+**Traffic:** `top-pages`, `top-pages-visitors`, `top-pages-stories` (?prefix=, else the site's stored `article_prefix`), `daily-views`, `daily-unique-visitors`, `total-sessions`, `total-pageviews`, `total-visitors`
 
 **Revenue:** `revenue-by-event`, `revenue-over-time` (only populated when `value` field is sent in track calls)
 
@@ -239,9 +239,11 @@ Modeled on helpparibotti's multi-org auth.
   owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
   IDOR-checked against the signed session's org list.
 - **Roles:** `owner`/`admin` manage sites; `member` is read-only.
-- **Article prefix:** `top-pages-stories` needs `?prefix=` (e.g. `/a/`;
-  `^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/$`, max 64) and matches it with
-  `startsWith(blob1, …)`, so `_` is literal. Each site may store one via
+- **Article prefix:** `top-pages-stories` takes `?prefix=` (e.g. `/a/`;
+  `^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/$`, max 64); without it the site's
+  stored `article_prefix` applies (any auth, X-API-Key scripts included), and
+  with neither it answers 400. It matches with `startsWith(blob1, …)`, so `_`
+  is literal. Each site may store one via
   `PATCH /admin/sites`; `/api/auth/me` and `GET /admin/sites` return it as
   `article_prefix`, and the dashboard shows Top Articles only when it is set.
 - **API-key sessions (self-hosted, no OIDC):** without `OIDC_ISSUER`/`OIDC_CLIENT_ID`

@@ -32,6 +32,7 @@ import { corsHeaders, dataCorsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
 import { bareHostname } from './hostname';
 import { isValidArticlePrefix, ARTICLE_PREFIX_HINT } from './article-prefix';
+import { getArticlePrefix } from './auth/sites-store';
 // Named import: esbuild then bundles only the version string, not the
 // whole manifest.
 import { version as VERSION } from '../package.json';
@@ -199,11 +200,18 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  if (template.requiresPrefix && !isValidArticlePrefix(prefixParam)) {
-    return Response.json({ error: 'Missing or invalid param: prefix', hint: `Add ?prefix=/a/ (your article path prefix). ${ARTICLE_PREFIX_HINT}` }, { status: 400, headers: cors });
+  // An explicit ?prefix= wins; without one, the site's stored article_prefix
+  // applies, so callers that predate the param (server-side scripts using
+  // X-API-Key included) keep working once the site has a prefix set.
+  let prefix = prefixParam;
+  if (template.requiresPrefix) {
+    if (!url.searchParams.has('prefix')) prefix = (await getArticlePrefix(env.SITE_CONFIG, siteParam)) ?? '';
+    if (!isValidArticlePrefix(prefix)) {
+      return Response.json({ error: 'Missing or invalid param: prefix', hint: `Add ?prefix=/a/ (your article path prefix), or store one for the site with PATCH /admin/sites { "site", "article_prefix" }. ${ARTICLE_PREFIX_HINT}` }, { status: 400, headers: cors });
+    }
   }
 
-  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam, prefixParam), filterClauses);
+  const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam, prefix), filterClauses);
 
   try {
     const response = await fetch(

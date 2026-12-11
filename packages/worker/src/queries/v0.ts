@@ -234,7 +234,7 @@ export const QUERY_TEMPLATES: Record<string, {
     `,
   },
   'top-pages-stories': {
-    description: 'Top article pages under ?prefix= (required, e.g. /a/ or /blog/) with views and unique visitors',
+    description: "Top article pages under ?prefix= (e.g. /a/ or /blog/; defaults to the site's stored article_prefix) with views and unique visitors",
     requiresPrefix: true,
     // startsWith, not LIKE: Analytics Engine documents no LIKE escape, and `_`
     // in a valid prefix would otherwise match any character.

@@ -813,6 +813,19 @@ describe('GET /query?q=top-pages-stories (article prefix)', () => {
     } finally { fetchMock.mockRestore(); }
   });
 
+  it('falls back to the site\'s stored article_prefix when ?prefix= is absent; an explicit prefix wins', async () => {
+    const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
+    await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      expect((await worker.fetch(storiesReq(''), env, {} as ExecutionContext)).status).toBe(200);
+      expect(String(fetchMock.mock.calls[0][1]?.body)).toContain("startsWith(blob1, '/a/')");
+      expect((await worker.fetch(storiesReq('&prefix=%2Fblog%2F'), env, {} as ExecutionContext)).status).toBe(200);
+      expect(String(fetchMock.mock.calls[1][1]?.body)).toContain("startsWith(blob1, '/blog/')");
+    } finally { fetchMock.mockRestore(); }
+  });
+
   it('filters on the given prefix literally: `_` is not a wildcard', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
