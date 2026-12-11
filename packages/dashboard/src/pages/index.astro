@@ -685,14 +685,10 @@ var orgSwitcherItems = $('org-switcher-items');
 var siteDisclosure = createDisclosure($('site-switcher-btn'), $('site-switcher-menu'), $('site-switcher'));
 var orgDisclosure = createDisclosure($('org-switcher-btn'), $('org-switcher-menu'), orgSwitcher);
 
+// Org owners/admins manage their org's sites. An API-key session (self-hosted,
+// no OIDC) manages the worker's whole site allowlist.
 function canManageSites() {
-  return session.role === 'owner' || session.role === 'admin';
-}
-
-// Per-site settings (article prefix): org owners/admins, and API-key sessions,
-// which may configure every site.
-function canEditSiteSettings() {
-  return canManageSites() || session.kind === 'api_key';
+  return session.kind === 'api_key' || session.role === 'owner' || session.role === 'admin';
 }
 
 function currentArticlePrefix() {
@@ -798,18 +794,14 @@ function bootstrap(preferSite) {
       renderOrgSwitcher();
 
       if (!session.sites.length) {
-        if (session.kind === 'api_key') {
-          // API-key session: its sites are the worker's /track allowlist.
-          showGateNote('No sites are on the worker\'s allowlist yet. Add your site\'s origin to ALLOWED_ORIGINS in wrangler.toml, deploy, and reload.');
-          return;
-        }
-        if (!session.active_org) {
+        if (session.kind !== 'api_key' && !session.active_org) {
           // Signed in, but not a member of any organization.
           showGateNote('Your account does not belong to an organization yet. Ask an admin to invite you.');
           return;
         }
-        // The organization owns no sites yet (or its last one was removed):
-        // keep the header (org switcher, sign out) and offer the add flow.
+        // The organization (or, for an API-key session, the worker's
+        // allowlist) has no sites yet, or its last one was removed: keep the
+        // header (org switcher, sign out) and offer the add flow.
         authGate.hidden = true;
         dashboard.hidden = false;
         setEmptyMode(true);
@@ -848,6 +840,9 @@ function setEmptyMode(on) {
   document.querySelectorAll('.needs-site').forEach(function(el) { el.hidden = on; });
   $('sites-close').hidden = on;
   $('sites-intro').hidden = !on;
+  $('sites-intro').textContent = session.kind === 'api_key'
+    ? 'This worker tracks no sites yet. Add the first one to start seeing analytics: enter its hostname and add the tracking script to the site.'
+    : 'Your organization has no sites yet. Add the first one to start seeing analytics: enter its hostname, add the DNS record shown, then verify.';
   $('first-site-member').hidden = !(on && !canManageSites());
   if (on) {
     stopLive();
@@ -1844,7 +1839,6 @@ function authMessage(err) {
 // Server returns [{hostname,label,article_prefix?}].
 function renderSitesList() {
   var canManage = canManageSites();
-  var canEditSettings = canEditSiteSettings();
   addSiteForm.hidden = !canManage;
   if (!sitesCache.length) {
     sitesList.innerHTML = '<div class="mono-note site-empty">No sites registered.' + (canManage ? ' Add one below.' : '') + '</div>';
@@ -1860,10 +1854,10 @@ function renderSitesList() {
       html += '<button type="button" class="btn btn--sm btn--danger" data-remove="' + esc(host) + '" aria-label="Remove ' + esc(host) + '">REMOVE</button>';
     }
     html += '</div>';
-    html += renderPrefixSetting(host, s.article_prefix || '', canEditSettings);
+    html += renderPrefixSetting(host, s.article_prefix || '', canManage);
     if (confirming) {
       html += '<div class="site-confirm" role="alert">' +
-        '<p>Remove ' + esc(host) + '? Tracking for this site stops, and the hostname becomes claimable by other organizations.</p>' +
+        '<p>Remove ' + esc(host) + '? Tracking for this site stops' + (session.kind === 'api_key' ? '.' : ', and the hostname becomes claimable by other organizations.') + '</p>' +
         '<div class="form-row">' +
         '<button type="button" class="btn btn--danger" data-remove-confirm="' + esc(host) + '">REMOVE SITE</button>' +
         '<button type="button" class="btn" data-remove-cancel="' + esc(host) + '">CANCEL</button>' +
@@ -1941,6 +1935,14 @@ function removeSite(host) {
       if (err instanceof AuthError) {
         setStatus(sitesError, 'error', authMessage(err));
         renderSitesList();
+        return;
+      }
+      if (err.status === 409) {
+        // API-key session: removed from the runtime list, but wrangler.toml still lists it.
+        pendingRemove = null;
+        setStatus(sitesError, 'error', host + ' is still listed in ALLOWED_ORIGINS in wrangler.toml, so tracking continues. Remove it there and redeploy the worker.');
+        bootstrap();
+        loadSitesKeepingStatus();
         return;
       }
       // The request may have reached the worker even though the answer did

@@ -233,7 +233,7 @@ export async function removeSite(kv: KVNamespace, orgId: string, hostname: strin
 }
 
 /** The /track origins a verified site gets: the bare host and its www. form. */
-function siteOrigins(hostname: string): string[] {
+export function siteOrigins(hostname: string): string[] {
   return [`https://${hostname}`, `https://www.${hostname}`];
 }
 

@@ -1640,6 +1640,42 @@ describe('API-key login → dashboard session', () => {
     } finally { fetchMock.mockRestore(); }
   });
 
+  it('adds and removes a site in the /track allowlist, no DNS claim', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const change = (method: string) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method, headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname: 'newsite.com' }),
+    }), env, {} as ExecutionContext);
+    const trackFrom = async (origin: string) => {
+      const { ctx } = makeCtx();
+      return (await worker.fetch(trackReq({ event: 'pageview', path: '/' }, { Origin: origin }), env, ctx)).status;
+    };
+
+    const added = await change('POST');
+    expect(added.status).toBe(200);
+    expect(((await added.json()) as { sites: { hostname: string }[] }).sites.map((s) => s.hostname)).toContain('newsite.com');
+    expect(await trackFrom('https://newsite.com')).toBe(204);
+    expect(await trackFrom('https://www.newsite.com')).toBe(204);
+
+    const removed = await change('DELETE');
+    expect(removed.status).toBe(200);
+    expect(((await removed.json()) as { sites: { hostname: string }[] }).sites.map((s) => s.hostname)).not.toContain('newsite.com');
+    expect(await trackFrom('https://newsite.com')).toBe(403);
+  });
+
+  it('rejects a cross-origin add or remove made with the session cookie', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://keep.com']));
+    for (const [method, hostname] of [['POST', 'evil-added.com'], ['DELETE', 'keep.com']]) {
+      const res = await worker.fetch(new Request('https://worker.test/admin/sites', {
+        method, headers: { Cookie: cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: JSON.stringify({ hostname }),
+      }), env, {} as ExecutionContext);
+      expect(res.status).toBe(403);
+    }
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
+  });
+
   it('rotating QUERY_API_KEY ends an existing session', async () => {
     const env = keyEnv();
     const cookie = await signIn(env);

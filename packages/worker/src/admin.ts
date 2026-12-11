@@ -9,7 +9,7 @@ import { isSameOrigin, canManage, activeOrgId, isAdminEmail } from './auth/middl
 import { dashboardOrigins } from './auth/routes';
 import {
   listOwnedSites, listAllowlistedSites, claimSite, verifySite, removeSite,
-  withArticlePrefixes, setArticlePrefix,
+  withArticlePrefixes, setArticlePrefix, siteOrigins,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
@@ -65,24 +65,28 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
     return Response.json({ error: 'Unauthorized', hint }, { status: 401, headers: cors });
   }
 
-  // API-key session (self-hosted, no OIDC): belongs to no org. It sees every
-  // allowlisted site; the allowlist itself is managed with the X-API-Key API
-  // or ALLOWED_ORIGINS, not through DNS claims.
+  // API-key session (self-hosted, no OIDC): belongs to no org and has the
+  // X-API-Key's authority, so its sites are the global /track allowlist and
+  // adding or removing one edits that list directly (single tenant: no DNS
+  // claim). Mutations keep the same-origin CSRF guard.
   if (session.kind === 'api_key') {
-    if (request.method === 'GET' && !isVerify) {
+    if (isVerify) {
+      return Response.json({ error: 'Not available for API-key sessions', hint: 'API-key sessions add sites directly with POST /admin/sites; there is no claim to verify.' }, { status: 403, headers: cors });
+    }
+    if (request.method === 'GET') {
       return Response.json({ sites: await withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env)) }, { headers: cors });
     }
-    if (request.method === 'PATCH' && !isVerify) {
-      if (!isSameOrigin(request, dashboardOrigins(env))) {
-        return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
-      }
+    if (!['POST', 'DELETE', 'PATCH'].includes(request.method)) {
+      return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
+    }
+    if (!isSameOrigin(request, dashboardOrigins(env))) {
+      return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
+    }
+    if (request.method === 'PATCH') {
       const change = await parseArticlePrefixPatch(request, cors);
       return change instanceof Response ? change : saveArticlePrefix(env, change, cors);
     }
-    return Response.json({
-      error: 'Not available for API-key sessions',
-      hint: 'Add or remove sites through ALLOWED_ORIGINS in wrangler.toml, or POST/DELETE /admin/sites with the X-API-Key header and { "origin": "https://example.com" }.',
-    }, { status: 403, headers: cors });
+    return handleApiKeySessionSiteChange(request, env, cors);
   }
 
   const orgId = activeOrgId(session);
@@ -165,6 +169,40 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   }
 
   return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
+}
+
+/**
+ * POST/DELETE /admin/sites `{ hostname }` from an API-key session: add or
+ * remove the site's /track origins (https://<host> and https://www.<host>,
+ * the pair a verified claim grants) in the global allowlist, like the
+ * X-API-Key path does with `{ origin }`. Answers in the session shape,
+ * `{ sites: [{ hostname, label, article_prefix? }] }`.
+ */
+async function handleApiKeySessionSiteChange(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+  const body = await request.json().catch(() => ({})) as { hostname?: unknown; origin?: unknown };
+  const raw = typeof body.hostname === 'string' ? body.hostname : typeof body.origin === 'string' ? body.origin : undefined;
+  const hostname = normalizeHostname(raw);
+  if (!hostname) return Response.json({ error: 'hostname required', hint: 'Pass a plain hostname, e.g. { "hostname": "example.com" }' }, { status: 400, headers: cors });
+  const origins = siteOrigins(hostname);
+  const listSitesNow = async () => withArticlePrefixes(env.SITE_CONFIG, await listAllowlistedSites(env));
+
+  if (request.method === 'POST') {
+    await addKvAllowedOrigins(env.SITE_CONFIG, origins);
+    return Response.json({ sites: await listSitesNow() }, { headers: cors });
+  }
+
+  await removeKvAllowedOrigins(env.SITE_CONFIG, origins);
+  await setArticlePrefix(env.SITE_CONFIG, hostname, null);
+  const sites = await listSitesNow();
+  const configured = envAllowedOrigins(env).filter((o) => origins.includes(o));
+  if (configured.length) {
+    return Response.json({
+      error: 'site is still configured in ALLOWED_ORIGINS',
+      hint: `Removed from the runtime (KV) list, but ALLOWED_ORIGINS still lists ${configured.join(', ')}, so /track keeps accepting it. Remove it from wrangler.toml and redeploy.`,
+      sites,
+    }, { status: 409, headers: cors });
+  }
+  return Response.json({ sites }, { headers: cors });
 }
 
 interface ArticlePrefixChange {

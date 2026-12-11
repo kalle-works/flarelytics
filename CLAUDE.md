@@ -35,7 +35,7 @@ packages/
 | GET | `/tracker.js` | None | Serve auto-configured tracking script |
 | GET | `/health` | None | Health check |
 | GET | `/config` | None | Available queries and event types |
-| GET/POST/DELETE | `/admin/sites` | Session (owner/admin, org-scoped) OR X-API-Key (legacy global) | List / claim / remove the org's sites |
+| GET/POST/DELETE | `/admin/sites` | Session (owner/admin, org-scoped; API-key session edits the global allowlist) OR X-API-Key (legacy global) | List / claim / remove the org's sites |
 | PATCH | `/admin/sites` | Session (owner/admin of the owning org, superadmin, API-key session) + same-origin, OR X-API-Key | Set or clear a site's `article_prefix`: `{ site, article_prefix }` |
 | POST | `/admin/sites/verify` | Session (owner/admin) + same-origin | Verify a pending site claim via DNS TXT |
 | GET | `/api/auth/login` | None → redirects to OIDC | Start SSO login (PKCE) |
@@ -249,7 +249,10 @@ Modeled on helpparibotti's multi-org auth.
   `POST /api/auth/key-login` checks the key against `QUERY_API_KEY` and issues
   the same signed cookie with `kind: 'api_key'` and `key_fp` (first 16 hex of
   HMAC(SESSION_SECRET, key)). Such a session has X-API-Key power: every
-  allowlisted site in `/api/auth/me`, any site on `/query`. It ends when
+  allowlisted site in `/api/auth/me`, any site on `/query`, and
+  `POST`/`DELETE /admin/sites { hostname }` adds or removes the site's
+  `https://<host>` and `https://www.<host>` origins in the global allowlist
+  (no DNS claim; same-origin guard). It ends when
   `QUERY_API_KEY` is rotated or OIDC gets configured, and is never refreshed
   against OIDC. Needs `SESSION_SECRET` (503 with a hint otherwise).
 - **Back-compat:** `X-API-Key` remains a full-access programmatic key for
