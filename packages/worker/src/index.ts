@@ -204,8 +204,19 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   // applies, so callers that predate the param (server-side scripts using
   // X-API-Key included) keep working once the site has a prefix set.
   let prefix = prefixParam;
+  // The stored prefix can change between two identical URLs, so a response
+  // built from it must not be cached.
+  let prefixFromSettings = false;
   if (template.requiresPrefix) {
-    if (!url.searchParams.has('prefix')) prefix = (await getArticlePrefix(env.SITE_CONFIG, siteParam)) ?? '';
+    if (!url.searchParams.has('prefix')) {
+      try {
+        prefix = (await getArticlePrefix(env.SITE_CONFIG, siteParam)) ?? '';
+        prefixFromSettings = true;
+      } catch (err) {
+        console.log(`[query] could not read the stored article_prefix for ${siteParam}: ${err}`);
+        return Response.json({ error: 'Site settings unavailable', hint: 'Could not read the site\'s stored article_prefix from KV. Retry, or pass ?prefix=/a/ explicitly.' }, { status: 503, headers: { ...cors, 'Cache-Control': 'no-store' } });
+      }
+    }
     if (!isValidArticlePrefix(prefix)) {
       return Response.json({ error: 'Missing or invalid param: prefix', hint: `Add ?prefix=/a/ (your article path prefix), or store one for the site with PATCH /admin/sites { "site", "article_prefix" }. ${ARTICLE_PREFIX_HINT}` }, { status: 400, headers: cors });
     }
@@ -234,7 +245,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     // Private: /query is API-key-protected; the key lives in a request header
     // so shared caches keying on URL+method could replay across keys. Live
     // queries stay no-store.
-    const cacheControl = isLive ? 'no-store' : 'private, max-age=300, must-revalidate';
+    const cacheControl = isLive ? 'no-store' : prefixFromSettings ? 'private, no-store' : 'private, max-age=300, must-revalidate';
     return new Response(data, {
       headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': cacheControl },
     });

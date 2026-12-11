@@ -813,6 +813,33 @@ describe('GET /query?q=top-pages-stories (article prefix)', () => {
     } finally { fetchMock.mockRestore(); }
   });
 
+  it('answers a JSON 503 with CORS when the stored prefix cannot be read', async () => {
+    const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
+    vi.spyOn(env.SITE_CONFIG, 'get').mockRejectedValue(new Error('KV down'));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await worker.fetch(new Request('https://worker.test/query?q=top-pages-stories&site=kiiru.fi', {
+        headers: { 'X-API-Key': 'test-key', Origin: 'https://kiiru.fi' },
+      }), env, {} as ExecutionContext);
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { hint: string }).hint).toBeTruthy();
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://kiiru.fi');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('never lets a response built from the stored prefix be cached', async () => {
+    const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
+    await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      const fallback = await worker.fetch(storiesReq(''), env, {} as ExecutionContext);
+      expect(fallback.headers.get('Cache-Control')).toBe('private, no-store');
+      const explicit = await worker.fetch(storiesReq('&prefix=%2Fa%2F'), env, {} as ExecutionContext);
+      expect(explicit.headers.get('Cache-Control')).toContain('max-age=300');
+    } finally { fetchMock.mockRestore(); }
+  });
+
   it('falls back to the site\'s stored article_prefix when ?prefix= is absent; an explicit prefix wins', async () => {
     const env = makeEnv({ CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok' });
     await env.SITE_CONFIG.put('site_settings:kiiru.fi', JSON.stringify({ article_prefix: '/a/' }));
