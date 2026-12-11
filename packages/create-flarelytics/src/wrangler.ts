@@ -18,11 +18,13 @@
  *    wrangler.toml passed with --config, which stops wrangler's search for a
  *    config. CLOUDFLARE_ACCOUNT_ID picks the account.
  */
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { trackChild } from './children.js';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { spawnTracked } from './children.js';
+
+/** An error whose message is meant for the user as is. */
+export class UserFacingError extends Error {}
 
 /**
  * The exact wrangler the CLI runs. Bump deliberately: the generated config and
@@ -46,7 +48,7 @@ export interface RunOptions {
   interactive?: boolean;
 }
 
-/** Runs `wrangler <args>` and resolves with its exit code and output; never rejects on a non-zero exit. */
+/** Runs `wrangler <args>` and resolves with its exit code and output; a non-zero exit does not reject. */
 export type CommandRunner = (args: string[], options?: RunOptions) => Promise<CommandResult>;
 
 export interface SpawnSpec {
@@ -72,20 +74,55 @@ export function findNpmCli(env: NodeJS.ProcessEnv = process.env, execPath = proc
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
-/** The user's own cache folder; never a shared, world-writable location. */
+/**
+ * The user's own cache folder; never a shared, world-writable location. A
+ * relative XDG_CACHE_HOME is invalid per the XDG spec and would depend on the
+ * working directory, so it is ignored.
+ */
 export function userCacheRoot(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string {
   if (platform === 'win32') return env.LOCALAPPDATA || join(home, 'AppData', 'Local');
-  return env.XDG_CACHE_HOME || join(home, '.cache');
+  const xdg = env.XDG_CACHE_HOME;
+  return xdg && isAbsolute(xdg) ? xdg : join(home, '.cache');
+}
+
+/**
+ * Refuses a scope parent directory someone else could write into: it must be
+ * a real directory (not a symlink), owned by the current user, and not
+ * group- or world-writable. POSIX only; Windows ACLs are not mode bits.
+ */
+export function checkPrivateDir(
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): void {
+  if (platform === 'win32') return;
+  const stat = lstatSync(dir);
+  const problem = !stat.isDirectory()
+    ? 'is not a directory (or is a symlink)'
+    : uid !== undefined && stat.uid !== uid
+      ? 'is owned by another user'
+      : (stat.mode & 0o022) !== 0
+        ? 'is writable by other users'
+        : undefined;
+  if (problem) {
+    throw new UserFacingError(
+      `${dir} ${problem}, so create-flarelytics will not run wrangler from it. Remove it or fix its owner and permissions (chmod 700), then run again.`,
+    );
+  }
 }
 
 /** Creates a fresh scope directory for account commands under `root`. */
-export function createScopeDir(root: string): string {
+export function createScopeDir(
+  root: string,
+  check: (dir: string) => void = (dir) => checkPrivateDir(dir),
+): string {
   const parent = join(root, 'create-flarelytics');
   mkdirSync(parent, { recursive: true, mode: 0o700 });
+  check(parent);
   const dir = mkdtempSync(join(parent, 'wrangler-'));
   writeFileSync(join(dir, 'package.json'), '{ "private": true }\n');
   writeFileSync(join(dir, 'wrangler.toml'), '# Intentionally empty: stops wrangler searching parent directories.\n');
@@ -127,32 +164,20 @@ export function wranglerSpawnSpec(
   if (context.npmCli) return { command: context.execPath, args: [context.npmCli, ...npmArgs], cwd, env };
   // Without npm's script, only a platform that runs `npm` without a shell will do.
   if (context.platform === 'win32') {
-    throw new Error('Could not find npm next to Node.js. Run create-flarelytics through `npm create flarelytics` or `npx`.');
+    throw new UserFacingError('Could not find npm next to Node.js. Run create-flarelytics through `npm create flarelytics` or `npx`.');
   }
   return { command: 'npm', args: npmArgs, cwd, env };
 }
 
-export const runWrangler: CommandRunner = (args, options = {}) =>
-  new Promise((resolve) => {
-    let spec: SpawnSpec;
-    try {
-      spec = wranglerSpawnSpec(args, options, {
-        npmCli: findNpmCli(),
-        scopeDir: accountScopeDir(),
-        env: process.env,
-        platform: process.platform,
-        execPath: process.execPath,
-      });
-    } catch (err) {
-      resolve({ code: -1, stdout: '', stderr: (err as Error).message });
-      return;
-    }
-    const child = spawn(spec.command, spec.args, {
+/** Runs a spawn spec as a tracked child (see children.ts) and collects its output. */
+export function runSpec(spec: SpawnSpec, interactive = false): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    const child = spawnTracked(spec.command, spec.args, {
       cwd: spec.cwd,
       env: spec.env,
-      stdio: options.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      stdio: interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      interactive,
     });
-    trackChild(child);
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (d) => (stdout += d));
@@ -160,8 +185,24 @@ export const runWrangler: CommandRunner = (args, options = {}) =>
     child.on('error', (err) => resolve({ code: -1, stdout, stderr: err.message }));
     child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
   });
+}
 
-export class WranglerError extends Error {
+/**
+ * Rejects (with a UserFacingError) only when wrangler cannot be started at
+ * all: no npm, or an unsafe scope directory. A non-zero exit resolves.
+ */
+export const runWrangler: CommandRunner = async (args, options = {}) => {
+  const spec = wranglerSpawnSpec(args, options, {
+    npmCli: findNpmCli(),
+    scopeDir: options.cwd ? '' : accountScopeDir(),
+    env: process.env,
+    platform: process.platform,
+    execPath: process.execPath,
+  });
+  return runSpec(spec, options.interactive);
+};
+
+export class WranglerError extends UserFacingError {
   constructor(step: string, result: CommandResult) {
     const detail = (result.stderr.trim() || result.stdout.trim()).split('\n').slice(-15).join('\n');
     super(`${step} failed (wrangler exit code ${result.code})${detail ? `:\n${detail}` : ''}`);

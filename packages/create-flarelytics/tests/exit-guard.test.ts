@@ -1,89 +1,96 @@
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { ExitGuard } from '../src/exit-guard.js';
+import type { ChildControl } from '../src/children.js';
+import { ExitGuard, type GuardedProcess } from '../src/exit-guard.js';
 
 /** A process stand-in whose exit() runs the 'exit' listeners synchronously, as Node does. */
-function fakeProcess(log: string[] = []) {
+function fakeProcess(log: string[]) {
   const emitter = new EventEmitter();
-  const exits: number[] = [];
+  const proc: GuardedProcess & { exitCode?: number | string | null } = {
+    on: (event: string, listener: (...args: any[]) => void) => emitter.on(event, listener),
+    exit: (code: number) => {
+      log.push(`exit ${code}`);
+      emitter.emit('exit', code);
+    },
+  };
+  return { proc, emit: (event: string, ...args: unknown[]) => emitter.emit(event, ...args) };
+}
+
+/** Wrangler children as the guard sees them, logging what is done to them. */
+function fakeChildren(log: string[], options: { running?: number; terminate?: () => Promise<void> } = {}): ChildControl {
   return {
-    exits,
-    emit: (event: string) => emitter.emit(event),
-    proc: {
-      on: (event: string, listener: () => void) => emitter.on(event, listener),
-      exit: (code: number) => {
-        log.push(`exit ${code}`);
-        exits.push(code);
-        emitter.emit('exit');
-      },
+    count: () => options.running ?? 0,
+    kill: () => log.push('children killed'),
+    terminate: async () => {
+      await (options.terminate ?? (() => new Promise((r) => setTimeout(r, 10))))();
+      log.push('children terminated');
     },
   };
 }
 
-function secretsDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'guard-'));
-  writeFileSync(join(dir, 'secrets.json'), '{"QUERY_API_KEY":"k"}');
-  return dir;
+function guardWith(log: string[], extra: { running?: number; terminate?: () => Promise<void>; remove?: (dir: string) => void } = {}) {
+  const fake = fakeProcess(log);
+  const guard = new ExitGuard({
+    proc: fake.proc,
+    write: (text) => log.push(`write ${text}`),
+    children: fakeChildren(log, extra),
+    remove: extra.remove ?? ((dir) => log.push(`removed ${dir}`)),
+  }).install();
+  return { guard, fake };
 }
 
 describe('ExitGuard', () => {
-  // Wrangler may still be reading the secrets file: it is stopped first, then
-  // the file is deleted, then the process exits with the signal's code.
-  it('on a closed terminal, stops wrangler before deleting the secrets file', async () => {
+  // Wrangler may still be reading the secrets file: it is stopped (and
+  // waited for) first, then the file is deleted, then the process exits.
+  it('on a signal, stops wrangler before deleting the secrets file and exits with the signal code', async () => {
     const log: string[] = [];
-    const fake = fakeProcess(log);
-    const dir = secretsDir();
-    const guard = new ExitGuard({
-      proc: fake.proc,
-      write: () => {},
-      terminateChildren: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        log.push(`children stopped, secrets file present: ${existsSync(dir)}`);
-      },
-    }).install();
-    guard.trackSecretsDir(dir);
+    const { guard } = guardWith(log);
+    guard.trackSecretsDir('/tmp/s');
 
     await guard.onSignal('SIGHUP');
 
-    expect(log).toEqual(['children stopped, secrets file present: true', 'exit 129']);
-    expect(existsSync(dir)).toBe(false);
+    expect(log).toEqual(['children terminated', 'exit 129', 'children killed', 'removed /tmp/s']);
   });
 
-  // clack's spinner redraws on its own exit listener and erased the key lines.
-  it('stops the spinner before printing a held key', () => {
+  it('exits at once on a second signal while waiting for wrangler', async () => {
     const log: string[] = [];
-    const fake = fakeProcess();
-    const guard = new ExitGuard({ proc: fake.proc, write: (text) => log.push(text) }).install();
-    guard.addStopHook(() => log.push('spinner stopped'));
+    const { guard } = guardWith(log, { terminate: () => new Promise(() => {}) });
+
+    void guard.onSignal('SIGTERM');
+    await guard.onSignal('SIGINT');
+
+    expect(log).toEqual(['exit 130', 'children killed']);
+  });
+
+  // The key comes first so no cleanup failure can swallow it; children are
+  // killed before their secrets file goes.
+  it('at exit prints a held key, then kills wrangler, then deletes the secrets file', () => {
+    const log: string[] = [];
+    const { guard, fake } = guardWith(log);
+    guard.trackSecretsDir('/tmp/s');
     guard.holdApiKey('abc123', '/p/pending-api-key');
 
-    fake.emit('exit');
+    fake.emit('exit', 1);
 
-    expect(log[0]).toBe('spinner stopped');
-    expect(log[1]).toContain('QUERY_API_KEY: abc123');
+    expect(log.map((line) => line.split('\n')[0] + (line.includes('QUERY_API_KEY: abc123') ? ' [key]' : ''))).toEqual([
+      'write  [key]',
+      'children killed',
+      'removed /tmp/s',
+    ]);
   });
 
-  it('prints the key even when stopping the spinner or deleting the secrets file fails', () => {
-    let output = '';
-    const fake = fakeProcess();
-    const guard = new ExitGuard({
-      proc: fake.proc,
-      write: (text) => (output += text),
+  it('prints the key even when cleanup fails', () => {
+    const log: string[] = [];
+    const { guard, fake } = guardWith(log, {
       remove: () => {
         throw new Error('EBUSY');
       },
-    }).install();
-    guard.addStopHook(() => {
-      throw new Error('spinner gone');
     });
-    guard.trackSecretsDir('/nonexistent');
+    guard.trackSecretsDir('/tmp/s');
     guard.holdApiKey('abc123', '/p/pending-api-key');
 
-    expect(() => fake.emit('exit')).not.toThrow();
-    expect(output).toContain('QUERY_API_KEY: abc123');
+    expect(() => fake.emit('exit', 1)).not.toThrow();
+    expect(log.join('')).toContain('QUERY_API_KEY: abc123');
   });
 
   // The message must match what happened to the key: maybe stored (upload
@@ -91,13 +98,12 @@ describe('ExitGuard', () => {
   // re-run finds it.
   it('says whether the key may be or is set on the worker, and where it is saved', () => {
     const outputFor = (deployed: boolean) => {
-      let output = '';
-      const fake = fakeProcess();
-      const guard = new ExitGuard({ proc: fake.proc, write: (text) => (output += text) }).install();
+      const log: string[] = [];
+      const { guard, fake } = guardWith(log);
       guard.holdApiKey('abc123', '/p/pending-api-key');
       if (deployed) guard.keyDeployed();
-      fake.emit('exit');
-      return output;
+      fake.emit('exit', 1);
+      return log.join('');
     };
     expect(outputFor(false)).toMatch(/may already be set/);
     expect(outputFor(true)).toMatch(/was deployed with a new API key/);
@@ -106,14 +112,25 @@ describe('ExitGuard', () => {
   });
 
   it('does not repeat a key that was already shown', () => {
-    const fake = fakeProcess();
-    let output = '';
-    const guard = new ExitGuard({ proc: fake.proc, write: (text) => (output += text) }).install();
+    const log: string[] = [];
+    const { guard, fake } = guardWith(log);
     guard.holdApiKey('abc123', '/p/pending-api-key');
     guard.apiKeyShown();
 
-    fake.emit('exit');
+    fake.emit('exit', 0);
 
-    expect(output).toBe('');
+    expect(log.some((line) => line.startsWith('write'))).toBe(false);
+  });
+
+  // Something else (a library) calling process.exit(0) mid-deploy must not
+  // look like success to a script running the CLI.
+  it('turns a code-0 exit during a deploy into a failure, and leaves a finished run alone', () => {
+    const midDeploy = guardWith([], { running: 1 });
+    midDeploy.fake.emit('exit', 0);
+    expect(midDeploy.fake.proc.exitCode).toBe(1);
+
+    const finished = guardWith([]);
+    finished.fake.emit('exit', 0);
+    expect(finished.fake.proc.exitCode).toBeUndefined();
   });
 });

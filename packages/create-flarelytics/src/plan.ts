@@ -13,8 +13,6 @@ export interface RunFacts {
   bundledVersion: string;
   /** What the running worker reports, if known. */
   deployedVersion?: string;
-  /** A key saved by an earlier run that stopped before showing it. */
-  pendingApiKey?: string;
 }
 
 /** Every question defaults to No. No to `add-visitor-salt` skips the salt; No to the others cancels. */
@@ -31,11 +29,6 @@ export interface RunPlan {
    * project, and for one whose first deploy never finished.
    */
   confirmCreate: boolean;
-  /**
-   * The pending key is on the worker (it has a QUERY_API_KEY), so the run
-   * shows it. Otherwise the earlier upload never landed and the file is stale.
-   */
-  pendingKeyValid: boolean;
 }
 
 export function planRun(facts: RunFacts): RunPlan {
@@ -70,20 +63,30 @@ export function planRun(facts: RunFacts): RunPlan {
   return {
     questions,
     confirmCreate: facts.project === 'new' || (!workerExists && !facts.deployedBefore),
-    pendingKeyValid: Boolean(facts.pendingApiKey) && secrets.includes('QUERY_API_KEY'),
   };
 }
 
+export interface KeyDisplay {
+  show?: { key: string; source: 'new' | 'earlier-run' };
+  /** Delete pending-api-key once the run has finished. */
+  clearSavedKey: boolean;
+  notice?: 'saved-key-rejected' | 'saved-key-unverified';
+}
+
 /**
- * The API key to show at the end: a newly generated one, else the key an
- * interrupted run saved (still valid), else none (the existing key is unchanged).
+ * What to do with the API key at the end of a deploy. A newly generated key
+ * is shown. Otherwise a key an interrupted run saved is shown only if the
+ * worker accepts it; a rejected one is stale and dropped; one that could not
+ * be checked is kept for the next run.
  */
-export function keyToShow(
+export function keyDisplay(
   generatedKey: string | undefined,
-  pendingApiKey: string | undefined,
-  pendingKeyValid: boolean,
-): { key: string; source: 'new' | 'earlier-run' } | undefined {
-  if (generatedKey) return { key: generatedKey, source: 'new' };
-  if (pendingApiKey && pendingKeyValid) return { key: pendingApiKey, source: 'earlier-run' };
-  return undefined;
+  savedKey: string | undefined,
+  savedKeyStatus: 'accepted' | 'rejected' | 'unknown' | undefined,
+): KeyDisplay {
+  if (generatedKey) return { show: { key: generatedKey, source: 'new' }, clearSavedKey: true };
+  if (!savedKey) return { clearSavedKey: false };
+  if (savedKeyStatus === 'accepted') return { show: { key: savedKey, source: 'earlier-run' }, clearSavedKey: true };
+  if (savedKeyStatus === 'rejected') return { clearSavedKey: true, notice: 'saved-key-rejected' };
+  return { clearSavedKey: false, notice: 'saved-key-unverified' };
 }

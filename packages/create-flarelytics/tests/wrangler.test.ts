@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import {
   WRANGLER_VERSION,
   createKvNamespace,
+  checkPrivateDir,
   createScopeDir,
   userCacheRoot,
   findKvNamespace,
@@ -118,6 +119,31 @@ describe('account command scope directory', () => {
     expect(userCacheRoot({ XDG_CACHE_HOME: '/xdg' }, 'linux', '/home/u')).toBe('/xdg');
     expect(userCacheRoot({ LOCALAPPDATA: 'C:\\L' }, 'win32', 'C:\\U')).toBe('C:\\L');
     expect(userCacheRoot({ TMPDIR: '/tmp' }, 'darwin', '/Users/u')).toBe('/Users/u/.cache');
+    // Relative: would depend on the working directory.
+    expect(userCacheRoot({ XDG_CACHE_HOME: 'cache' }, 'linux', '/home/u')).toBe('/home/u/.cache');
+  });
+
+  // Another user, or anyone on a shared machine, must not be able to plant
+  // files where npm and wrangler run.
+  it.runIf(process.platform !== 'win32')('refuses a parent folder others can write to or do not own', () => {
+    const root = mkdtempSync(join(tmpdir(), 'scope-check-'));
+    const parent = join(root, 'create-flarelytics');
+    mkdirSync(parent, { mode: 0o700 });
+    expect(() => checkPrivateDir(parent)).not.toThrow();
+
+    chmodSync(parent, 0o777);
+    expect(() => checkPrivateDir(parent)).toThrow(/writable by other users/);
+    chmodSync(parent, 0o700);
+
+    expect(() => checkPrivateDir(parent, 'linux', (process.getuid?.() ?? 0) + 1)).toThrow(/owned by another user/);
+
+    const link = join(root, 'link');
+    symlinkSync(parent, link);
+    expect(() => checkPrivateDir(link)).toThrow(/symlink/);
+
+    // createScopeDir runs the check on the folder it creates scope dirs in.
+    chmodSync(parent, 0o777);
+    expect(() => createScopeDir(root)).toThrow(/writable by other users/);
   });
 
   // npm stops looking for a project root at the first package.json; wrangler

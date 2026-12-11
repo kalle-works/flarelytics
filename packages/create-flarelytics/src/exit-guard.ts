@@ -2,33 +2,43 @@
  * What must happen however the process ends: an error exit, Ctrl-C, SIGTERM
  * or a closed terminal (SIGHUP).
  *
- *  1. Anything drawing on the terminal (the spinner) stops first, so it
- *     cannot erase what is printed next.
- *  2. On a signal, running wrangler processes are stopped before the secrets
- *     file they may be reading is deleted.
- *  3. A generated API key that may already be on the worker is printed. It
- *     comes before any cleanup, so a failing cleanup cannot swallow it.
- *     Wrangler stores --secrets-file secrets before it sets up triggers, so a
- *     deploy that fails or is interrupted after the upload started may have
- *     set QUERY_API_KEY, and a re-run keeps it.
- *  4. Temporary secrets directories are deleted.
+ * The CLI never shows a spinner or prompt while wrangler runs, so a Ctrl-C
+ * during a wrangler call arrives here as a real SIGINT. (A clack spinner
+ * puts stdin in raw mode, which turns Ctrl-C into a keypress that clack
+ * answers with process.exit(0), bypassing the signal handlers.)
+ *
+ * On a signal: running wrangler process trees get SIGTERM and up to 3 s to
+ * exit, then the process exits with 128 + the signal number. A second signal
+ * exits at once.
+ *
+ * At exit, whatever the cause, in this order:
+ *  1. A generated API key that may already be on the worker is printed. It
+ *     comes first, so a failing cleanup cannot swallow it. Wrangler stores
+ *     --secrets-file secrets before it finishes the deploy, so a deploy that
+ *     fails or is interrupted after the upload started may have set it.
+ *  2. Wrangler process trees still running are signalled (synchronously; an
+ *     exit listener cannot wait), so none outlives the CLI reading a deleted
+ *     secrets file.
+ *  3. Temporary secrets directories are deleted.
+ *  4. An exit with code 0 in the middle of a deploy becomes code 1.
  */
 import { rmSync } from 'node:fs';
+import { type ChildControl, childControl } from './children.js';
 
-type Signal = 'SIGINT' | 'SIGTERM' | 'SIGHUP';
+export type Signal = 'SIGINT' | 'SIGTERM' | 'SIGHUP';
 const SIGNAL_EXIT_CODES: Record<Signal, number> = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 
 export interface GuardedProcess {
-  on(event: 'exit', listener: () => void): unknown;
+  on(event: 'exit', listener: (code: number) => void): unknown;
   on(event: Signal, listener: () => void): unknown;
   exit(code: number): void;
+  exitCode?: number | string | null;
 }
 
 export interface ExitGuardOptions {
   proc?: GuardedProcess;
   write?: (text: string) => void;
-  /** Stops child processes; awaited (bounded) on a signal before exiting. */
-  terminateChildren?: () => Promise<void>;
+  children?: ChildControl;
   remove?: (dir: string) => void;
 }
 
@@ -42,32 +52,31 @@ interface PendingKey {
 
 export class ExitGuard {
   private readonly secretDirs = new Set<string>();
-  private readonly stopHooks: Array<() => void> = [];
   private pending: PendingKey | undefined;
-  private exiting = false;
+  private signalled = false;
   private readonly proc: GuardedProcess;
   private readonly write: (text: string) => void;
-  private readonly terminateChildren: () => Promise<void>;
+  private readonly children: ChildControl;
   private readonly remove: (dir: string) => void;
 
   constructor(options: ExitGuardOptions = {}) {
     this.proc = options.proc ?? process;
     this.write = options.write ?? ((text) => process.stderr.write(text));
-    this.terminateChildren = options.terminateChildren ?? (async () => {});
+    this.children = options.children ?? childControl;
     this.remove = options.remove ?? ((dir) => rmSync(dir, { recursive: true, force: true }));
   }
 
   install(): this {
-    this.proc.on('exit', () => this.onExit());
+    this.proc.on('exit', (code) => this.onExit(code));
     for (const signal of Object.keys(SIGNAL_EXIT_CODES) as Signal[]) {
       this.proc.on(signal, () => void this.onSignal(signal));
     }
     return this;
   }
 
-  /** Runs synchronously before anything is printed at exit, e.g. stopping a spinner. */
-  addStopHook(hook: () => void): void {
-    this.stopHooks.push(hook);
+  /** A signal arrived and the process is on its way out: nothing else should print or prompt. */
+  get exiting(): boolean {
+    return this.signalled;
   }
 
   trackSecretsDir(dir: string): void {
@@ -96,44 +105,42 @@ export class ExitGuard {
 
   /** Exposed for tests; installed as the signal listener. */
   async onSignal(signal: Signal): Promise<void> {
-    if (this.exiting) {
-      // A second signal while stopping children: leave now.
+    if (this.signalled) {
       this.proc.exit(SIGNAL_EXIT_CODES[signal]);
       return;
     }
-    this.exiting = true;
-    this.runStopHooks();
+    this.signalled = true;
     try {
-      await this.terminateChildren();
+      await this.children.terminate();
     } catch {
       // Exiting anyway.
     }
     this.proc.exit(SIGNAL_EXIT_CODES[signal]);
   }
 
-  private runStopHooks(): void {
-    for (const hook of this.stopHooks) {
-      try {
-        hook();
-      } catch {
-        // A hook must not stop the key from being printed.
-      }
-    }
-  }
-
-  private onExit(): void {
-    this.runStopHooks();
+  /** Exposed for tests; installed as the 'exit' listener. */
+  onExit(code: number): void {
+    const midDeploy = this.pending !== undefined || this.secretDirs.size > 0 || this.children.count() > 0;
     if (this.pending) {
       const { key, file, phase } = this.pending;
       const what =
         phase === 'deployed'
           ? 'The worker was deployed with a new API key, but setup stopped before showing it.'
           : 'Setup stopped after the deploy started uploading a new API key, so it may already be set on the worker.';
-      this.write(
-        `\n${what}\nQUERY_API_KEY: ${key}\n` +
-          `It is also saved in ${file}. Run create-flarelytics in the same directory again to finish and see it once more.\n`,
-      );
+      try {
+        this.write(
+          `\n${what}\nQUERY_API_KEY: ${key}\n` +
+            `It is also saved in ${file}. Run create-flarelytics in the same directory again to finish and see it once more.\n`,
+        );
+      } catch {
+        // Nothing more can be done about a broken stderr.
+      }
       this.pending = undefined;
+    }
+    try {
+      this.children.kill();
+    } catch {
+      // Best effort at exit.
     }
     for (const dir of this.secretDirs) {
       try {
@@ -143,5 +150,6 @@ export class ExitGuard {
       }
     }
     this.secretDirs.clear();
+    if (midDeploy && code === 0) this.proc.exitCode = 1;
   }
 }

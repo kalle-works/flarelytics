@@ -1,82 +1,27 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   PENDING_API_KEY,
   REQUIRED_SECRETS,
+  checkApiKey,
   checkHealth,
+  readPendingApiKey,
   runDeploy,
   secretsToUpload,
   type DeployInput,
 } from '../src/deploy.js';
 import { ExitGuard } from '../src/exit-guard.js';
 import { parseBaseConfig } from '../src/wrangler-config.js';
-import type { CommandResult, CommandRunner, RunOptions } from '../src/wrangler.js';
+import type { CommandRunner } from '../src/wrangler.js';
+import { ACCOUNT, KV_ID, WORKER_URL, fakeWrangler } from './fake-wrangler.js';
 
 const base = parseBaseConfig(
   readFileSync(fileURLToPath(new URL('../../worker/wrangler.toml.example', import.meta.url)), 'utf-8'),
 );
-const ACCOUNT = 'abcdef0123456789abcdef0123456789';
-const KV_ID = 'fedcba9876543210fedcba9876543210';
-const URL_ = 'https://my-analytics.example.workers.dev';
-
-interface Call {
-  args: string[];
-  options?: RunOptions;
-  /** What the project directory and secrets file held when wrangler ran. */
-  toml?: string;
-  bundle?: string;
-  secretsFile?: string;
-  secretsMode?: number;
-  secrets?: Record<string, string>;
-  /** The saved API key file as wrangler ran: content and mode, if it existed. */
-  pendingKey?: { content: string; mode: number };
-}
-
-const ok = (stdout: string): CommandResult => ({ code: 0, stdout, stderr: '' });
-
-/** Stands in for `npx wrangler`: records each call plus the files wrangler would see. */
-function fakeWrangler(
-  projectDir: string,
-  responses: { kvList?: string; kvCreate?: CommandResult; deploy?: CommandResult } = {},
-  events: string[] = [],
-) {
-  const calls: Call[] = [];
-  const run: CommandRunner = async (args, options) => {
-    const call: Call = { args, options };
-    calls.push(call);
-    events.push(`wrangler ${args.slice(0, args[0] === 'deploy' ? 1 : 3).join(' ')}`);
-    const key = args.slice(0, 3).join(' ');
-    if (key === 'kv namespace list') return ok(responses.kvList ?? '[]');
-    if (key === 'kv namespace create') {
-      return (
-        responses.kvCreate ??
-        ok(`Creating namespace with title "${args[3]}"\n[[kv_namespaces]]\nbinding = "x"\nid = "${KV_ID}"\n`)
-      );
-    }
-    if (args[0] === 'deploy') {
-      const pendingPath = join(projectDir, PENDING_API_KEY);
-      if (existsSync(pendingPath)) {
-        call.pendingKey = { content: readFileSync(pendingPath, 'utf-8'), mode: statSync(pendingPath).mode & 0o777 };
-      }
-      const tomlPath = join(projectDir, 'wrangler.toml');
-      call.toml = existsSync(tomlPath) ? readFileSync(tomlPath, 'utf-8') : undefined;
-      const bundlePath = join(projectDir, 'worker/index.js');
-      call.bundle = existsSync(bundlePath) ? readFileSync(bundlePath, 'utf-8') : undefined;
-      const i = args.indexOf('--secrets-file');
-      if (i !== -1) {
-        call.secretsFile = args[i + 1];
-        call.secretsMode = statSync(args[i + 1]).mode & 0o777;
-        call.secrets = JSON.parse(readFileSync(args[i + 1], 'utf-8'));
-      }
-      return responses.deploy ?? ok(`Uploaded my-analytics\nDeployed my-analytics triggers\n  ${URL_}\n`);
-    }
-    throw new Error(`unexpected wrangler call: ${args.join(' ')}`);
-  };
-  return { run, calls };
-}
+const URL_ = WORKER_URL;
 
 describe('runDeploy', () => {
   let dir: string;
@@ -216,6 +161,19 @@ describe('runDeploy', () => {
     expect(existsSync(join(projectDir, PENDING_API_KEY))).toBe(false);
   });
 
+  // pending-api-key must never be committed; the user's own entries and
+  // package.json stay as they are.
+  it('lists pending-api-key in .gitignore once and leaves the user\'s files alone', async () => {
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, '.gitignore'), 'node_modules');
+    writeFileSync(join(projectDir, 'package.json'), '{"name":"mine"}');
+    const { run } = fakeWrangler(projectDir);
+    await runDeploy(input(), deps(run));
+    await runDeploy(input(), deps(run));
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe('node_modules\npending-api-key\n');
+    expect(readFileSync(join(projectDir, 'package.json'), 'utf-8')).toBe('{"name":"mine"}');
+  });
+
   it('on update, keeps the recorded KV id and deploys without touching secrets', async () => {
     const { run, calls } = fakeWrangler(projectDir);
     await runDeploy(
@@ -224,6 +182,36 @@ describe('runDeploy', () => {
     );
     expect(calls.map((c) => c.args)).toEqual([['deploy', '--config', join(projectDir, 'wrangler.toml')]]);
     expect(events.some((e) => e.startsWith('holdApiKey'))).toBe(false);
+  });
+});
+
+describe('saved API key', () => {
+  // Only "no file" means no saved key; a file that cannot be read must not
+  // be mistaken for one and later deleted.
+  it('treats only a missing file as no saved key', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pending-'));
+    try {
+      expect(await readPendingApiKey(dir)).toBeUndefined();
+      mkdirSync(join(dir, PENDING_API_KEY));
+      await expect(readPendingApiKey(dir)).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('asks the worker whether it accepts the key', async () => {
+    const requests: Array<{ url: string; key: string | null }> = [];
+    const answer = (status: number | Error) =>
+      (async (url: string, init?: RequestInit) => {
+        requests.push({ url, key: new Headers(init?.headers).get('X-API-Key') });
+        if (status instanceof Error) throw status;
+        return new Response('{}', { status });
+      }) as unknown as typeof fetch;
+    expect(await checkApiKey(URL_, 'k', answer(200))).toBe('accepted');
+    expect(await checkApiKey(URL_, 'k', answer(401))).toBe('rejected');
+    expect(await checkApiKey(URL_, 'k', answer(503))).toBe('unknown');
+    expect(await checkApiKey(URL_, 'k', answer(new Error('ENOTFOUND')))).toBe('unknown');
+    expect(requests[0]).toEqual({ url: `${URL_}/admin/sites`, key: 'k' });
   });
 });
 

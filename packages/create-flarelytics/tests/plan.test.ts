@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { type RunFacts, keyToShow, planRun } from '../src/plan.js';
+import { type RunFacts, keyDisplay, planRun } from '../src/plan.js';
 
 const ALL_SECRETS = ['QUERY_API_KEY', 'VISITOR_SALT', 'SESSION_SECRET', 'CF_API_TOKEN', 'CF_ACCOUNT_ID'];
 const facts = (overrides: Partial<RunFacts>): RunFacts => ({
@@ -45,23 +45,17 @@ describe('planRun', () => {
       { kind: 'downgrade', deployed: '1.1.0', bundled: '1.0.0' },
     ]);
   });
-
-  // A saved key is shown again only if it reached the worker.
-  it.each([
-    ['worker has a QUERY_API_KEY', { pendingApiKey: 'k' }, true],
-    ['worker never got created', { pendingApiKey: 'k', existingSecrets: null }, false],
-    ['worker has no QUERY_API_KEY', { pendingApiKey: 'k', existingSecrets: ['CF_API_TOKEN'] }, false],
-    ['no saved key', {}, false],
-  ] as Array<[string, Partial<RunFacts>, boolean]>)('saved key valid when %s: %s', (_name, overrides, valid) => {
-    expect(planRun(facts(overrides)).pendingKeyValid).toBe(valid);
-  });
 });
 
-describe('keyToShow', () => {
-  it('shows a newly generated key, else a valid saved one, else none', () => {
-    expect(keyToShow('new', 'saved', true)).toEqual({ key: 'new', source: 'new' });
-    expect(keyToShow(undefined, 'saved', true)).toEqual({ key: 'saved', source: 'earlier-run' });
-    expect(keyToShow(undefined, 'saved', false)).toBeUndefined();
-    expect(keyToShow(undefined, undefined, false)).toBeUndefined();
+describe('keyDisplay', () => {
+  it.each([
+    ['a new key is shown and the saved file goes', ['new', 'saved', undefined], { show: { key: 'new', source: 'new' }, clearSavedKey: true }],
+    ['a saved key the worker accepts is shown again', [undefined, 'saved', 'accepted'], { show: { key: 'saved', source: 'earlier-run' }, clearSavedKey: true }],
+    // A stale key must not be presented as working.
+    ['a saved key the worker rejects is dropped', [undefined, 'saved', 'rejected'], { clearSavedKey: true, notice: 'saved-key-rejected' }],
+    ['a saved key that could not be checked is kept', [undefined, 'saved', 'unknown'], { clearSavedKey: false, notice: 'saved-key-unverified' }],
+    ['nothing to show', [undefined, undefined, undefined], { clearSavedKey: false }],
+  ] as Array<[string, Parameters<typeof keyDisplay>, ReturnType<typeof keyDisplay>]>)('%s', (_name, args, expected) => {
+    expect(keyDisplay(...args)).toEqual(expected);
   });
 });

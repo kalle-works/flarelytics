@@ -38,11 +38,12 @@ On your disk, a project directory with:
 - `wrangler.toml`, with the same bindings as the worker's `wrangler.toml.example`
 - `worker/index.js`, the prebuilt worker, deployed as is (`no_bundle = true`)
 - `deployment.json`, the deployed worker version and URL
-- `package.json`, an empty private package. It stops npm from picking up a `package.json`, `.npmrc` or `node_modules` from a parent directory.
+- `package.json`, an empty private package, unless the directory already has one. It stops npm from picking up a `package.json`, `.npmrc` or `node_modules` from a parent directory.
+- `.gitignore` with a `pending-api-key` line. If the directory already has a `.gitignore`, the line is added to it.
 
 The CLI uploads the secrets in the same deploy as the code, then checks `GET /health`. At the end it prints the tracker snippet and the API key. You see the key only this once, and after that it isn't stored anywhere, so save it.
 
-Until that final print, the CLI also keeps the new key in `pending-api-key` in the project directory, and only you can read the file. If the run stops once the upload has started (an error, Ctrl-C, a closed terminal), the CLI prints the key before it exits. Run the CLI again in the same directory and it shows the key one more time, then deletes the file.
+Until that final print, the CLI also keeps the new key in `pending-api-key` in the project directory. On macOS and Linux only you can read the file (mode 0600). On Windows it gets the directory's default permissions. If the run stops after the upload has started (an error, Ctrl-C, a closed terminal), the CLI stops wrangler and prints the key before it exits. Run the CLI again in the same directory. It asks the worker whether the saved key still works, shows it one more time if it does, and deletes the file. If the worker rejects the key, the CLI warns you and deletes the file.
 
 SSO is not configured. A self-hosted worker uses the API key (`X-API-Key`).
 
