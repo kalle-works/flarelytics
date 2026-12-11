@@ -47,3 +47,20 @@ export interface Env {
   /** Comma-separated superadmin emails that may query any site regardless of org. */
   ADMIN_EMAILS?: string;
 }
+
+/**
+ * Bindings the worker needs declared in wrangler.toml, by binding type. The
+ * wrangler.toml.example test checks the example against this list in both
+ * directions, so a new binding cannot ship without its example entry.
+ */
+export const REQUIRED_BINDINGS = {
+  analytics_engine_datasets: [
+    'ANALYTICS',
+    'PAGEVIEW_EVENTS',
+    'ENGAGEMENT_EVENTS',
+    'SHARE_EVENTS',
+    'BOT_EVENTS',
+    'CUSTOM_EVENTS',
+  ],
+  kv_namespaces: ['SITE_CONFIG'],
+} as const satisfies Record<string, readonly (keyof Env)[]>;

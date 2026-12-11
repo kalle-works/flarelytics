@@ -1,4 +1,5 @@
 name = "flarelytics"
+account_id = "your-cf-account-id"
 main = "src/index.ts"
 compatibility_date = "2025-03-01"
 compatibility_flags = ["nodejs_compat"]
@@ -44,6 +45,13 @@ dataset = "flarelytics_bot_v1"
 [[analytics_engine_datasets]]
 binding = "CUSTOM_EVENTS"
 dataset = "flarelytics_custom_v1"
+
+# KV: site claims, pending verifications and cached config.
+# Create it with `npx wrangler kv namespace create SITE_CONFIG`, then paste the
+# returned id below (setup.sh does both steps for you).
+[[kv_namespaces]]
+binding = "SITE_CONFIG"
+id = "your-kv-namespace-id-here"
 
 [vars]
 # Comma-separated list of allowed origins for CORS
