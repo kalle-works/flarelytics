@@ -1580,6 +1580,11 @@ describe('PATCH /admin/sites article_prefix', () => {
     const env = authEnv();
     await seedOwned(env, 'org-a', 'kiiru.fi');
     await env.SITE_CONFIG.put('site_owner:theirs.com', 'org-b');
+    // A stale entry: theirs.com is in org-a's list, but org-b owns it. Only
+    // ownership (listOwnedSites), not list membership, may authorize the PATCH.
+    await env.SITE_CONFIG.put('org:org-a:sites', JSON.stringify([
+      { hostname: 'kiiru.fi', label: 'kiiru.fi' }, { hostname: 'theirs.com', label: 'theirs.com' },
+    ]));
     const member = await cookieFor({
       email: 'a@b.c', sub: 'u1', orgs: buildOrgList('u1', [{ id: 'org-a', name: 'Acme', role: 'member' }]), active_org: 'org-a', secret: SECRET,
     });
@@ -1696,6 +1701,22 @@ describe('API-key login → dashboard session', () => {
     expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
   });
 
+  it('sets and clears a site\'s article_prefix with PATCH, only from the dashboard origin', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const patch = (origin: string, prefix: string | null) => worker.fetch(new Request('https://worker.test/admin/sites', {
+      method: 'PATCH', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ site: 'kiiru.fi', article_prefix: prefix }),
+    }), env, {} as ExecutionContext);
+
+    expect((await patch('https://evil.example', '/x/')).status).toBe(403);
+    expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+    expect((await patch(ORIGIN, '/a/')).status).toBe(200);
+    expect(JSON.parse((await env.SITE_CONFIG.get('site_settings:kiiru.fi'))!)).toEqual({ article_prefix: '/a/' });
+    expect((await patch(ORIGIN, null)).status).toBe(200);
+    expect(await env.SITE_CONFIG.get('site_settings:kiiru.fi')).toBeNull();
+  });
+
   it('removing a site drops every origin of it (any scheme, port, www.) and its settings', async () => {
     const env = keyEnv();
     const cookie = await signIn(env);
@@ -1735,6 +1756,28 @@ describe('API-key login → dashboard session', () => {
     expect((await post(JSON.stringify({ hostname: 'labelled.com', label: 'My site' }))).status).toBe(400);
     expect(await env.SITE_CONFIG.get('allowed_origins')).toBeNull();
     expect((await post('null')).status).toBe(400);
+  });
+
+  it('an API-key cookie is refused everywhere once OIDC is configured', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const oidcEnv = { ...env, OIDC_ISSUER: 'https://id.example.com', OIDC_CLIENT_ID: 'flarelytics' };
+    const json = { 'Content-Type': 'application/json' };
+    const requests: Array<[string, string, string, string?]> = [
+      ['GET /query', 'GET', '/query?q=top-pages&site=example.com'],
+      ['GET /admin/sites', 'GET', '/admin/sites'],
+      ['POST /admin/sites', 'POST', '/admin/sites', JSON.stringify({ hostname: 'new.com' })],
+      ['DELETE /admin/sites', 'DELETE', '/admin/sites', JSON.stringify({ hostname: 'example.com' })],
+      ['PATCH /admin/sites', 'PATCH', '/admin/sites', JSON.stringify({ site: 'example.com', article_prefix: '/a/' })],
+      ['POST /admin/sites/verify', 'POST', '/admin/sites/verify', JSON.stringify({ hostname: 'example.com' })],
+      ['GET /api/auth/me', 'GET', '/api/auth/me'],
+    ];
+    for (const [label, method, path, body] of requests) {
+      const res = await worker.fetch(new Request(`https://worker.test${path}`, {
+        method, headers: { Cookie: cookie, Origin: ORIGIN, ...(body ? json : {}) }, body,
+      }), oidcEnv, {} as ExecutionContext);
+      expect(res.status, label).toBe(401);
+    }
   });
 
   it('rotating QUERY_API_KEY ends an existing session', async () => {
