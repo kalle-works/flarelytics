@@ -510,7 +510,7 @@ import { createLoadGuard } from '../lib/load-guard';
 import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
 import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
-import { signInView, keyLoginErrorMessage, canUseKeySignIn } from '../lib/sign-in';
+import { signInView, keyLoginErrorMessage, canUseKeySignIn, meAuthFailureMessage } from '../lib/sign-in';
 import { topArticlesQueryParams, parseArticlePrefixInput, ARTICLE_PREFIX_FORMAT_HINT } from '../lib/articles';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
@@ -782,8 +782,9 @@ function switchOrg(orgId) {
 
 // ---- Auth bootstrap --------------------------------------------------------
 // Loads the current user from the worker. `preferSite` optionally selects a
-// site by hostname after reload (e.g. the one just added).
-function bootstrap(preferSite) {
+// site by hostname after reload (e.g. the one just added). `justSignedIn` is
+// set right after a successful key sign-in.
+function bootstrap(preferSite, justSignedIn) {
   if (!WORKER) { showLogin('No analytics worker configured.'); return; }
   apiJson('/api/auth/me')
     .then(function(me) {
@@ -828,7 +829,7 @@ function bootstrap(preferSite) {
       loadAll();
     })
     .catch(function(err) {
-      if (err instanceof AuthError) { showLogin(); return; }
+      if (err instanceof AuthError) { showLogin(meAuthFailureMessage(!!justSignedIn, err.status)); return; }
       showLogin('Could not reach the analytics worker.');
     });
 }
@@ -951,7 +952,7 @@ keyForm.addEventListener('submit', function(e) {
       keySubmit.disabled = false;
       if (res.status === 200) {
         keyInput.value = '';
-        bootstrap();
+        bootstrap(undefined, true);
         return;
       }
       setAuthError(keyLoginErrorMessage(res.status, res.body));

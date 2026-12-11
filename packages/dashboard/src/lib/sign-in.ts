@@ -34,6 +34,19 @@ export function canUseKeySignIn(workerOrigin: string, builtInWorkerOrigin: strin
   return a !== null && a !== 'null' && a === origin(builtInWorkerOrigin);
 }
 
+// Key sign-in succeeded but the very next /api/auth/me came back 401: the
+// browser dropped the session cookie (Safari and others block third-party
+// cookies when the dashboard and the worker are on different sites).
+export const SESSION_COOKIE_BLOCKED_MESSAGE =
+  'Signed in, but the browser did not keep the session cookie. Serve the dashboard and the worker from the same site (e.g. app.example.com and api.example.com) and set COOKIE_DOMAIN on the worker to that domain.';
+
+// Message for the sign-in screen when /api/auth/me fails with an auth error.
+// Right after a successful key sign-in a 401 means the cookie was blocked,
+// not that the key was wrong, so say so instead of showing the empty form.
+export function meAuthFailureMessage(justSignedIn: boolean, status: number): string | null {
+  return justSignedIn && status === 401 ? SESSION_COOKIE_BLOCKED_MESSAGE : null;
+}
+
 // User-facing message for a failed POST /api/auth/key-login.
 export function keyLoginErrorMessage(status: number, body: { hint?: unknown } | null): string {
   if (status === 401) return 'That API key is not valid.';

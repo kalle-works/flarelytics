@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { signInView, keyLoginErrorMessage, canUseKeySignIn } from './sign-in';
+import { signInView, keyLoginErrorMessage, canUseKeySignIn, meAuthFailureMessage, SESSION_COOKIE_BLOCKED_MESSAGE } from './sign-in';
 
 describe('signInView', () => {
   it('shows the SSO button when the worker has OIDC', () => {
@@ -30,6 +30,16 @@ describe('canUseKeySignIn', () => {
     expect(canUseKeySignIn('https://evil.example', BUILT_IN)).toBe(false);
     expect(canUseKeySignIn('http://api.flarelytics.dev', BUILT_IN)).toBe(false);
     expect(canUseKeySignIn('', '')).toBe(false);
+  });
+});
+
+describe('meAuthFailureMessage', () => {
+  it('explains a blocked session cookie when /api/auth/me is 401 right after a successful key sign-in', () => {
+    expect(meAuthFailureMessage(true, 401)).toBe(SESSION_COOKIE_BLOCKED_MESSAGE);
+  });
+
+  it('shows the plain sign-in screen for a 401 on a normal page load', () => {
+    expect(meAuthFailureMessage(false, 401)).toBeNull();
   });
 });
 
