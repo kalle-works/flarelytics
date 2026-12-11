@@ -6,20 +6,27 @@ on:
     branches: [main]
     paths:
       - 'packages/landing/**'
+      - 'package-lock.json'
+      - '.nvmrc'
       - '.github/workflows/deploy-landing.yml'
+
+concurrency:
+  group: deploy-landing
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    runs-on: kalle-works-arm64
+    runs-on: kalle-works-amd64-small
     permissions:
       contents: read
       deployments: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
+          cache: npm
 
       - name: Install dependencies
         run: npm ci
@@ -28,7 +35,7 @@ jobs:
         run: cd packages/landing && npm run build
 
       - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

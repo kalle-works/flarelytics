@@ -11,3 +11,10 @@ wrangler.toml
 # Ad-hoc QA screenshots and Playwright MCP output at repo root
 /*.png
 .playwright-mcp/
+
+# Local secrets, tool state and build artifacts
+.dev.vars*
+.claude/worktrees/
+coverage/
+.DS_Store
+*.tsbuildinfo
