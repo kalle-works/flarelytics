@@ -20,6 +20,7 @@
       "release-type": "node",
       "component": "create-flarelytics",
       "package-name": "create-flarelytics",
+      "initial-version": "0.1.0",
       "extra-files": [
         {
           "type": "json",
@@ -43,8 +44,7 @@
   },
   "plugins": [
     {
-      "type": "node-workspace",
-      "merge": false
+      "type": "node-workspace"
     }
   ]
 }
