@@ -5,7 +5,27 @@
   "main": "dist/tracker.js",
   "module": "dist/tracker.mjs",
   "types": "dist/tracker.d.ts",
-  "files": ["dist"],
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/tracker.d.mts",
+        "default": "./dist/tracker.mjs"
+      },
+      "require": {
+        "types": "./dist/tracker.d.ts",
+        "default": "./dist/tracker.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/tracker.js",
+    "dist/tracker.mjs",
+    "dist/tracker.d.ts",
+    "dist/tracker.d.mts",
+    "README.md",
+    "LICENSE"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/kalle-works/flarelytics.git",
@@ -25,7 +45,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "size": "node scripts/check-size.mjs",
-    "prepublishOnly": "tsup src/tracker.ts --format cjs,esm --dts --minify"
+    "prepublishOnly": "npm run build && npm run size"
   },
   "devDependencies": {
     "jsdom": "^26.0.0",
@@ -36,6 +56,11 @@
   "engines": {
     "node": ">=22"
   },
-  "keywords": ["analytics", "cloudflare", "privacy", "tracking"],
+  "keywords": [
+    "analytics",
+    "cloudflare",
+    "privacy",
+    "tracking"
+  ],
   "license": "MIT"
 }
