@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 # -------------------------------------------------------
 # Flarelytics Worker Setup
+#
+# Turns wrangler.toml.example into a deployed worker:
+#   1. writes wrangler.toml (account id, origins, dataset name)
+#   2. creates the SITE_CONFIG KV namespace and records its id
+#   3. builds the tracker bundle the worker embeds
+#   4. deploys, then sets the secrets
 # -------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EXAMPLE_FILE="$SCRIPT_DIR/wrangler.toml.example"
+OUTPUT_FILE="$SCRIPT_DIR/wrangler.toml"
 
 print_header() {
   echo ""
@@ -17,6 +25,11 @@ print_header() {
 print_step() {
   echo ""
   echo ">> $1"
+}
+
+# Escape a value for use in the replacement half of a sed s||| expression.
+sed_escape() {
+  printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
 }
 
 # -------------------------------------------------------
@@ -34,21 +47,22 @@ check_cmd() {
 }
 
 check_cmd node
+check_cmd npm
 check_cmd npx
+check_cmd openssl
+check_cmd curl
 
-# wrangler may not be globally installed, but npx can run it
-if ! npx wrangler --version &>/dev/null 2>&1; then
-  echo "ERROR: 'wrangler' could not be invoked via npx. Run 'npm install' first."
+# wrangler is a dev dependency of the workspace; npx runs the local copy.
+if ! npx wrangler --version &>/dev/null; then
+  echo "ERROR: 'wrangler' could not be invoked via npx. Run 'npm install' at the repo root first."
   exit 1
 fi
 echo "  ok  wrangler (via npx)"
 
-# openssl is used for key generation
-if ! command -v openssl &>/dev/null; then
-  echo "ERROR: 'openssl' is not available. Please install it and re-run."
+if [[ ! -f "$EXAMPLE_FILE" ]]; then
+  echo "ERROR: wrangler.toml.example not found at $EXAMPLE_FILE"
   exit 1
 fi
-echo "  ok  openssl"
 
 # -------------------------------------------------------
 # 2. Collect configuration
@@ -56,11 +70,21 @@ echo "  ok  openssl"
 
 print_header "Configuration"
 
+if [[ -f "$OUTPUT_FILE" ]]; then
+  echo ""
+  echo "  $OUTPUT_FILE already exists and will be overwritten."
+  read -r -p "  Continue? [y/N]: " CONFIRM
+  if [[ "$CONFIRM" != "y" && "$CONFIRM" != "Y" ]]; then
+    echo "Aborted."
+    exit 1
+  fi
+fi
+
 echo ""
 echo "  Find your Account ID at:"
 echo "  dash.cloudflare.com -> any zone -> Overview sidebar"
 echo ""
-read -p "  Cloudflare Account ID: " CF_ACCOUNT_ID
+read -r -p "  Cloudflare Account ID: " CF_ACCOUNT_ID
 
 if [[ -z "$CF_ACCOUNT_ID" ]]; then
   echo "ERROR: Account ID is required."
@@ -71,7 +95,7 @@ echo ""
 echo "  Comma-separated list of origins that will send events."
 echo "  e.g. https://mysite.com,http://localhost:3000"
 echo ""
-read -p "  Allowed origins: " ALLOWED_ORIGINS
+read -r -p "  Allowed origins: " ALLOWED_ORIGINS
 
 if [[ -z "$ALLOWED_ORIGINS" ]]; then
   echo "ERROR: At least one allowed origin is required."
@@ -79,11 +103,24 @@ if [[ -z "$ALLOWED_ORIGINS" ]]; then
 fi
 
 echo ""
-echo "  Name used for the Analytics Engine dataset and worker."
+echo "  Name of the Analytics Engine dataset the worker writes to."
 echo "  Press Enter to accept the default."
 echo ""
-read -p "  Dataset name [flarelytics]: " DATASET_NAME
+read -r -p "  Dataset name [flarelytics]: " DATASET_NAME
 DATASET_NAME="${DATASET_NAME:-flarelytics}"
+
+echo ""
+echo "  A Cloudflare API token is needed so the worker can query Analytics Engine."
+echo "  Required permissions: Account > Account Analytics > Read"
+echo "  Create one at: dash.cloudflare.com/profile/api-tokens"
+echo ""
+read -r -s -p "  CF_API_TOKEN (input hidden): " CF_API_TOKEN
+echo ""
+
+if [[ -z "$CF_API_TOKEN" ]]; then
+  echo "ERROR: CF_API_TOKEN is required."
+  exit 1
+fi
 
 # -------------------------------------------------------
 # 3. Generate wrangler.toml
@@ -91,109 +128,118 @@ DATASET_NAME="${DATASET_NAME:-flarelytics}"
 
 print_header "Generating wrangler.toml"
 
-EXAMPLE_FILE="$SCRIPT_DIR/wrangler.toml.example"
-OUTPUT_FILE="$SCRIPT_DIR/wrangler.toml"
-
-if [[ ! -f "$EXAMPLE_FILE" ]]; then
-  echo "ERROR: wrangler.toml.example not found at $EXAMPLE_FILE"
-  exit 1
-fi
-
 sed \
-  -e "s|dataset = \"flarelytics\"|dataset = \"$DATASET_NAME\"|g" \
-  -e "s|ALLOWED_ORIGINS = \"https://yoursite.com,http://localhost:4321\"|ALLOWED_ORIGINS = \"$ALLOWED_ORIGINS\"|g" \
-  -e "s|DATASET_NAME = \"flarelytics\"|DATASET_NAME = \"$DATASET_NAME\"|g" \
+  -e "s|^account_id = .*|account_id = \"$(sed_escape "$CF_ACCOUNT_ID")\"|" \
+  -e "s|^dataset = \"flarelytics\"|dataset = \"$(sed_escape "$DATASET_NAME")\"|" \
+  -e "s|^ALLOWED_ORIGINS = .*|ALLOWED_ORIGINS = \"$(sed_escape "$ALLOWED_ORIGINS")\"|" \
+  -e "s|^DATASET_NAME = .*|DATASET_NAME = \"$(sed_escape "$DATASET_NAME")\"|" \
   "$EXAMPLE_FILE" > "$OUTPUT_FILE"
-
-# Inject account_id after the name line
-if ! grep -q "^account_id" "$OUTPUT_FILE"; then
-  sed -i.bak "s|^name = \"flarelytics\"|name = \"$DATASET_NAME\"\naccount_id = \"$CF_ACCOUNT_ID\"|" "$OUTPUT_FILE"
-  rm -f "$OUTPUT_FILE.bak"
-fi
 
 echo "  Written: $OUTPUT_FILE"
 
 # -------------------------------------------------------
-# 4. Deploy the worker
+# 4. Create the SITE_CONFIG KV namespace
 # -------------------------------------------------------
+
+print_header "Creating KV namespace"
+
+cd "$SCRIPT_DIR"
+
+KV_OUTPUT="$(npx wrangler kv namespace create SITE_CONFIG)"
+echo "$KV_OUTPUT"
+
+# Wrangler prints the binding snippet with `id = "<32 hex chars>"` (or the JSON
+# form `"id": "..."`); match the id field so an account id elsewhere in the
+# output cannot be picked up.
+KV_ID="$(printf '%s\n' "$KV_OUTPUT" | grep -oE '"?id"?[[:space:]]*[=:][[:space:]]*"[0-9a-f]{32}"' | grep -oE '[0-9a-f]{32}' | head -1 || true)"
+if [[ -z "$KV_ID" ]]; then
+  echo "ERROR: could not read the KV namespace id from the output above."
+  echo "Set the id under [[kv_namespaces]] in $OUTPUT_FILE and run 'npm run deploy'."
+  exit 1
+fi
+
+sed -i.bak "s|^id = \"your-kv-namespace-id-here\"|id = \"$KV_ID\"|" "$OUTPUT_FILE"
+rm -f "$OUTPUT_FILE.bak"
+
+if ! grep -q "^id = \"$KV_ID\"" "$OUTPUT_FILE"; then
+  echo "ERROR: failed to write the KV namespace id into $OUTPUT_FILE."
+  exit 1
+fi
+echo "  SITE_CONFIG namespace id written to wrangler.toml."
+
+# -------------------------------------------------------
+# 5. Build the tracker bundle and deploy
+# -------------------------------------------------------
+
+print_header "Building tracker"
+
+npm --prefix "$SCRIPT_DIR/../tracker" run build
 
 print_header "Deploying worker"
 
-cd "$SCRIPT_DIR"
-npx wrangler deploy
+DEPLOY_OUTPUT="$(npx wrangler deploy 2>&1)"
+echo "$DEPLOY_OUTPUT"
+
+WORKER_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' | head -1 || true)"
 
 # -------------------------------------------------------
-# 5. Generate and set QUERY_API_KEY
+# 6. Set secrets
 # -------------------------------------------------------
 
 print_header "Setting secrets"
 
-print_step "Generating QUERY_API_KEY..."
-QUERY_API_KEY=$(openssl rand -hex 16)
-echo "$QUERY_API_KEY" | npx wrangler secret put QUERY_API_KEY
-echo "  QUERY_API_KEY set."
+put_secret() {
+  printf '%s' "$2" | npx wrangler secret put "$1"
+  echo "  $1 set."
+}
+
+# Never printed except QUERY_API_KEY, which the user needs for the dashboard.
+QUERY_API_KEY="$(openssl rand -hex 16)"
+VISITOR_SALT="$(openssl rand -hex 32)"
+SESSION_SECRET="$(openssl rand -hex 32)"
+
+put_secret QUERY_API_KEY "$QUERY_API_KEY"
+put_secret VISITOR_SALT "$VISITOR_SALT"
+put_secret SESSION_SECRET "$SESSION_SECRET"
+put_secret CF_API_TOKEN "$CF_API_TOKEN"
+put_secret CF_ACCOUNT_ID "$CF_ACCOUNT_ID"
 
 # -------------------------------------------------------
-# 6. Set CF_API_TOKEN
-# -------------------------------------------------------
-
-echo ""
-echo "  A Cloudflare API token is needed so the worker can query Analytics Engine."
-echo "  Required permissions: Account > Account Analytics > Read"
-echo "  Create one at: dash.cloudflare.com/profile/api-tokens"
-echo ""
-read -p "  CF_API_TOKEN: " CF_API_TOKEN
-
-if [[ -z "$CF_API_TOKEN" ]]; then
-  echo "ERROR: CF_API_TOKEN is required."
-  exit 1
-fi
-
-echo "$CF_API_TOKEN" | npx wrangler secret put CF_API_TOKEN
-echo "  CF_API_TOKEN set."
-
-# -------------------------------------------------------
-# 7. Set CF_ACCOUNT_ID as a secret
-# -------------------------------------------------------
-
-echo "$CF_ACCOUNT_ID" | npx wrangler secret put CF_ACCOUNT_ID
-echo "  CF_ACCOUNT_ID set."
-
-# -------------------------------------------------------
-# 8. Smoke test /health
+# 7. Smoke test /health
 # -------------------------------------------------------
 
 print_header "Testing worker"
 
-# Derive the worker subdomain from the name in wrangler.toml
-WORKER_SUBDOMAIN=$(grep '^name' "$OUTPUT_FILE" | head -1 | sed 's/name = "\(.*\)"/\1/')
-HEALTH_URL="https://${WORKER_SUBDOMAIN}.workers.dev/health"
-
-print_step "Requesting $HEALTH_URL ..."
-
-HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$HEALTH_URL" || echo "000")
-
-if [[ "$HTTP_STATUS" == "200" ]]; then
-  HEALTH_BODY=$(curl -s --max-time 10 "$HEALTH_URL" || echo "")
-  echo "  Status: $HTTP_STATUS"
-  echo "  Response: $HEALTH_BODY"
+if [[ -z "$WORKER_URL" ]]; then
+  echo "  Could not find the worker URL in the deploy output; skipping the health check."
+  WORKER_URL="https://<your-worker>.workers.dev"
 else
-  echo "  WARNING: Health check returned HTTP $HTTP_STATUS"
-  echo "  The worker may still be propagating. Check manually:"
-  echo "  curl $HEALTH_URL"
+  HEALTH_URL="$WORKER_URL/health"
+  print_step "Requesting $HEALTH_URL ..."
+
+  HTTP_STATUS="$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$HEALTH_URL" || true)"
+
+  if [[ "$HTTP_STATUS" == "200" ]]; then
+    echo "  Status: $HTTP_STATUS"
+    echo "  Response: $(curl -s --max-time 10 "$HEALTH_URL" || true)"
+  else
+    echo "  WARNING: Health check returned HTTP ${HTTP_STATUS:-000}"
+    echo "  The worker may still be propagating. Check manually:"
+    echo "  curl $HEALTH_URL"
+  fi
 fi
 
 # -------------------------------------------------------
-# 9. Summary
+# 8. Summary
 # -------------------------------------------------------
 
 print_header "Setup complete"
 
 echo ""
-echo "  Worker URL:  https://${WORKER_SUBDOMAIN}.workers.dev"
+echo "  Worker URL:     $WORKER_URL"
 echo "  QUERY_API_KEY:  $QUERY_API_KEY"
 echo ""
-echo "  Save the API key — it will not be shown again."
+echo "  Save the API key. It is not stored anywhere and will not be shown again."
 echo ""
 echo "-------------------------------------------------------"
 echo "  Next step: add the tracking script to your site"
@@ -201,13 +247,13 @@ echo "-------------------------------------------------------"
 echo ""
 echo "  <script"
 echo "    defer"
-echo "    data-endpoint=\"https://${WORKER_SUBDOMAIN}.workers.dev\""
-echo "    src=\"https://${WORKER_SUBDOMAIN}.workers.dev/tracker.js\""
+echo "    data-endpoint=\"$WORKER_URL\""
+echo "    src=\"$WORKER_URL/tracker.js\""
 echo "  ></script>"
 echo ""
 echo "  Then open the dashboard at https://flarelytics-dashboard.pages.dev"
 echo "  and enter:"
-echo "    Worker URL:  https://${WORKER_SUBDOMAIN}.workers.dev"
+echo "    Worker URL:  $WORKER_URL"
 echo "    API Key:     $QUERY_API_KEY"
 echo "    Site:        your-site-hostname.com"
 echo ""
