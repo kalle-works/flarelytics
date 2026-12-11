@@ -96,13 +96,47 @@ curl -H "X-API-Key: your-api-key" \
 
 ### 4. View your dashboard
 
-Visit the dashboard and **sign in with SSO** — you'll see the sites your
-organization owns, with an org switcher when you belong to more than one.
+Each dashboard build talks to one worker. Set `PUBLIC_API_BASE` to your
+worker's URL when you build it, then deploy it next to the worker:
 
-The dashboard talks to a single worker (set `PUBLIC_API_BASE` at build time, or
-append `?worker=https://your-worker.workers.dev` for local/self-hosted use).
-Programmatic access still uses the `X-API-Key` header (see the API examples
-below); the browser dashboard no longer stores any key.
+```bash
+cd packages/dashboard
+PUBLIC_API_BASE=https://api.yoursite.com npm run build
+npx wrangler pages deploy dist
+```
+
+On the hosted dashboard, `?worker=` only accepts a local worker
+(`http://localhost:8787` and other loopback addresses), so a link can't point
+it at someone else's worker. Use your own build instead.
+
+**Sign in with your API key (self-hosted, no SSO).** When the worker has no
+`OIDC_*` variables, the dashboard shows an API-key form. The key is your
+`QUERY_API_KEY`. The worker checks it and sets a signed session cookie, so the
+browser never stores the key itself. The worker needs:
+
+```toml
+# wrangler.toml
+[vars]
+DASHBOARD_URL = "https://app.yoursite.com"   # the dashboard's URL
+COOKIE_DOMAIN = "yoursite.com"               # shared parent domain
+```
+
+```bash
+npx wrangler secret put SESSION_SECRET       # random, 32+ characters
+```
+
+Serve the dashboard and the worker from the same site, for example
+`app.yoursite.com` and `api.yoursite.com` with `COOKIE_DOMAIN=yoursite.com`.
+Otherwise the session cookie is third-party, and Safari (and Chrome with
+third-party cookies blocked) drops it: sign-in then reports that the browser
+did not keep the cookie. Rotating `QUERY_API_KEY` signs out every API-key session.
+
+**Sign in with SSO.** With `OIDC_ISSUER` and `OIDC_CLIENT_ID` set, the
+dashboard shows an SSO button instead. You see the sites your organization
+owns, plus an org switcher if you belong to more than one.
+
+Programmatic access uses the `X-API-Key` header either way (see the API
+examples below).
 
 ## Architecture
 
