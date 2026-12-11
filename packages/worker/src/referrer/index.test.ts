@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseReferrer, truncateUtf8 } from './index';
+import { parseReferrer } from './index';
+import { truncateUtf8 } from '../utf8';
 
 describe('parseReferrer', () => {
   it('parses bsky.app post URLs', () => {

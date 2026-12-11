@@ -1,23 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import worker, { isBot, deviceType, browserName, osName, parseFilters, QUERY_TEMPLATES, PERIOD_MAP } from './index';
+import { RESERVED_EVENTS } from './track';
 import { PV_SCHEMA, ENG_SCHEMA, SHARE_SCHEMA, BOT_SCHEMA, CUSTOM_SCHEMA } from './v1/emit';
 import { createSessionCookie, buildOrgList } from './auth/session';
 
 function makeEnv(overrides: Record<string, unknown> = {}) {
   const store = new Map<string, string>();
-  // DIMENSIONS, ENRICH_QUEUE, ARCHIVE are stubbed to satisfy the Env type but
-  // never accessed by the dual-emit code path (Phase 0.5 scope).
   return {
     ANALYTICS: { writeDataPoint: vi.fn() },
     PAGEVIEW_EVENTS: { writeDataPoint: vi.fn() },
     ENGAGEMENT_EVENTS: { writeDataPoint: vi.fn() },
     SHARE_EVENTS: { writeDataPoint: vi.fn() },
     BOT_EVENTS: { writeDataPoint: vi.fn() },
-    PERFORMANCE_EVENTS: { writeDataPoint: vi.fn() },
     CUSTOM_EVENTS: { writeDataPoint: vi.fn() },
-    DIMENSIONS: {} as unknown as D1Database,
-    ENRICH_QUEUE: {} as unknown as Queue,
-    ARCHIVE: {} as unknown as R2Bucket,
     SITE_CONFIG: {
       get: vi.fn(async (k: string) => store.get(k) ?? null),
       put: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
@@ -332,7 +327,7 @@ describe('osName', () => {
   });
 });
 
-describe('POST /track — Phase 0.5 dual-emit (Kiiru only)', () => {
+describe('POST /track — Kiiru pilot dual-emit', () => {
   it('writes legacy + pageview_v1 for a Kiiru pageview', async () => {
     const env = makeEnv();
     const { ctx, settle } = makeCtx();
@@ -787,6 +782,18 @@ describe('GET /config', () => {
     expect(body.queries_v1.map((q) => q.name)).toContain('loop-overview');
     expect(body.filters.keys).toContain('country');
     expect(body.filters.keys).toContain('device');
+  });
+
+  it('derives event types, queries and periods from the real sources', async () => {
+    const res = await worker.fetch(new Request('https://worker.test/config'), makeEnv(), {} as ExecutionContext);
+    const body = await res.json() as {
+      queries: { name: string }[];
+      periods: string[];
+      tracking: { events: string[] };
+    };
+    expect(body.tracking.events).toEqual([...RESERVED_EVENTS]);
+    expect(body.queries.map((q) => q.name)).toEqual(Object.keys(QUERY_TEMPLATES));
+    expect(body.periods).toEqual(['7d', '14d', '30d', '60d', '90d']);
   });
 
   it('does not list new-vs-returning (removed: cannot work with a daily-rotating visitor hash)', async () => {

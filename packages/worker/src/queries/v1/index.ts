@@ -5,6 +5,7 @@
  * register in V1_QUERIES.
  */
 
+import { runCFQuery } from '../v0';
 import {
   aggregateLoop,
   buildLoopSql,
@@ -39,27 +40,10 @@ function loopDatasets(env: V1Env): LoopDatasets {
   };
 }
 
-async function runCFSql(env: V1Env, sql: string, signal?: AbortSignal): Promise<{ data?: any[] }> {
-  const res = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-      body: sql.trim(),
-      signal: signal ?? AbortSignal.timeout(CF_SQL_TIMEOUT_MS),
-    },
-  );
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`CF SQL API ${res.status}: ${text}`);
-  }
-  return res.json() as Promise<{ data?: any[] }>;
-}
-
 /** Settled-tolerant runner. Returns rows on success, null on failure (logs the error). */
 async function tryRun<T>(env: V1Env, sql: string, label: string, signal: AbortSignal): Promise<T[] | null> {
   try {
-    const result = await runCFSql(env, sql, signal);
+    const result = await runCFQuery(sql, env, signal);
     return (result.data ?? []) as T[];
   } catch (err) {
     console.log(`[loop-overview] ${label} bucket failed: ${err}`);

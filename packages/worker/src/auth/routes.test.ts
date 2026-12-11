@@ -75,6 +75,8 @@ describe('handleLogin', () => {
   it('returns 503 when SSO is not configured', async () => {
     const res = await handleLogin(new Request('https://api/api/auth/login'), makeEnv({ OIDC_ISSUER: undefined }));
     expect(res.status).toBe(503);
+    expect(res.headers.get('Content-Type')).toContain('application/json');
+    expect(await res.json()).toEqual({ error: 'SSO is not configured', hint: expect.any(String) });
   });
 });
 
@@ -89,6 +91,9 @@ describe('handleCallback', () => {
         headers: { Cookie: flowCookie },
       }), makeEnv());
       expect(res.status).toBe(400);
+      // Callback failures use the worker-wide { error, hint? } JSON shape, not plain text.
+      expect(res.headers.get('Content-Type')).toContain('application/json');
+      expect(await res.json()).toEqual({ error: 'Session expired or CSRF check failed' });
       expect(res.headers.get('Set-Cookie') ?? '').not.toContain('__Secure-fl_session=');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally { fetchSpy.mockRestore(); }
@@ -139,7 +144,7 @@ describe('handleMe', () => {
   it('401 when unauthenticated', async () => {
     const res = await handleMe(new Request('https://api/api/auth/me'), makeEnv());
     expect(res.status).toBe(401);
-    expect(((await res.json()) as { authenticated: boolean }).authenticated).toBe(false);
+    expect(await res.json()).toEqual({ error: 'Unauthorized', hint: expect.any(String) });
   });
 
   it('returns orgs, active_org, role and only the sites the org owns when authenticated', async () => {

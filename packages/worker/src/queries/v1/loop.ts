@@ -1,11 +1,10 @@
 /**
- * v1 Distribution Loop queries. Reads PAGEVIEW_EVENTS / ENGAGEMENT_EVENTS /
- * SHARE_EVENTS (Phase 0.5 dual-emit) and ties them together on
+ * Kiiru pilot: v1 Distribution Loop queries. Reads PAGEVIEW_EVENTS /
+ * ENGAGEMENT_EVENTS / SHARE_EVENTS (dual-emit) and ties them together on
  * canonical_url_hash to render the editorial Loop view.
  *
- * MIGRATION_PLAN.md §4 Phase 0.5 deliverable: aggregates surface at
- * canonical_url_hash level, not content_id, because the queue consumer that
- * mints D1 content_ids ships in Phase 1 (TODO(phase-1): swap to content_id).
+ * Aggregates surface at canonical_url_hash level, not content_id: the D1
+ * content_id mapping from docs/archive/MIGRATION_PLAN.md was never built.
  *
  * Functions in this file are pure — builders return SQL strings, aggregators
  * fold raw CF-API responses into the dashboard shape — so they're testable

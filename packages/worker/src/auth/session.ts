@@ -52,7 +52,7 @@ export interface CookieOptions {
  * always has at least one workspace and existing per-`sub` data stays visible.
  */
 export function personalOrg(sub: string): Org {
-  return { id: sub, name: 'Henkilökohtainen', role: 'owner' };
+  return { id: sub, name: 'Personal', role: 'owner' };
 }
 
 /**
@@ -98,7 +98,7 @@ export async function createSessionCookie(
     cookieDomain?: string;
   },
 ): Promise<{ cookieHeader: string; sid: string; payload: SessionPayload }> {
-  if (!secret) throw new Error('SESSION_SECRET puuttuu');
+  if (!secret) throw new Error('SESSION_SECRET is not set');
   const sid = keepSid || base64urlEncode(randomBytes(16));
   const now = Math.floor(Date.now() / 1000);
   const orgList = (Array.isArray(orgs) && orgs.length) ? orgs : buildOrgList(sub, []);

@@ -41,7 +41,7 @@ export function canView(session: SessionPayload): boolean {
 /** Throws a 403 Response if the active role is not in the allowed set. */
 export function requireOrgRole(session: SessionPayload, roles: string[]): void {
   if (!roles.includes(activeRole(session) ?? '')) {
-    throw new Response(JSON.stringify({ error: 'Rooli ei riitä tähän toimintoon' }), {
+    throw new Response(JSON.stringify({ error: 'Insufficient role for this action' }), {
       status: 403, headers: { 'Content-Type': 'application/json' },
     });
   }
