@@ -153,7 +153,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 **Bot reporting:** `bot-hits`, `bot-hits-total`, `bot-pages`, `bot-daily`, `bot-countries`
 
-Periods: `7d`, `14d`, `30d`, `60d`, `90d`, `180d`
+Periods: `7d`, `14d`, `30d`, `60d`, `90d`
 
 ## v1 Queries (Kiiru pilot)
 

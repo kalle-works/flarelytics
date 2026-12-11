@@ -237,7 +237,10 @@ function handleConfig(env: Env): Response {
     tracking: {
       endpoint: '/track',
       method: 'POST',
-      events: ['pageview', 'outbound', '(any custom event name)'],
+      // Built-in event types come from RESERVED_EVENTS so /config cannot drift
+      // from what /track treats as reserved.
+      events: [...RESERVED_EVENTS],
+      custom_events: 'Any other event name (not a reserved name above), sent as { "event": "name", "props": { ... } }',
       server_side: 'POST /track with X-API-Key header and "site" field in body — no Origin required',
       revenue: 'Add "value": <number> to any custom event payload to track revenue (stored in double3)',
     },

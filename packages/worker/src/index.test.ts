@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import worker, { isBot, deviceType, browserName, osName, parseFilters, QUERY_TEMPLATES, PERIOD_MAP } from './index';
+import { RESERVED_EVENTS } from './track';
 import { PV_SCHEMA, ENG_SCHEMA, SHARE_SCHEMA, BOT_SCHEMA, CUSTOM_SCHEMA } from './v1/emit';
 import { createSessionCookie, buildOrgList } from './auth/session';
 
@@ -781,6 +782,18 @@ describe('GET /config', () => {
     expect(body.queries_v1.map((q) => q.name)).toContain('loop-overview');
     expect(body.filters.keys).toContain('country');
     expect(body.filters.keys).toContain('device');
+  });
+
+  it('derives event types, queries and periods from the real sources', async () => {
+    const res = await worker.fetch(new Request('https://worker.test/config'), makeEnv(), {} as ExecutionContext);
+    const body = await res.json() as {
+      queries: { name: string }[];
+      periods: string[];
+      tracking: { events: string[] };
+    };
+    expect(body.tracking.events).toEqual([...RESERVED_EVENTS]);
+    expect(body.queries.map((q) => q.name)).toEqual(Object.keys(QUERY_TEMPLATES));
+    expect(body.periods).toEqual(['7d', '14d', '30d', '60d', '90d']);
   });
 
   it('does not list new-vs-returning (removed: cannot work with a daily-rotating visitor hash)', async () => {
