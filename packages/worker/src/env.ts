@@ -51,7 +51,9 @@ export interface Env {
 /**
  * Bindings the worker needs declared in wrangler.toml, by binding type. The
  * wrangler.toml.example test checks the example against this list in both
- * directions, so a new binding cannot ship without its example entry.
+ * directions, and the type check below fails `tsc` when an Env key of a
+ * binding type is missing here, so a new binding cannot ship without both a
+ * list entry and an example entry.
  */
 export const REQUIRED_BINDINGS = {
   analytics_engine_datasets: [
@@ -64,3 +66,13 @@ export const REQUIRED_BINDINGS = {
   ],
   kv_namespaces: ['SITE_CONFIG'],
 } as const satisfies Record<string, readonly (keyof Env)[]>;
+
+type BindingValue = AnalyticsEngineDataset | KVNamespace | D1Database | Queue | R2Bucket;
+type BindingKey = {
+  [K in keyof Env]-?: NonNullable<Env[K]> extends BindingValue ? K : never;
+}[keyof Env];
+type ListedBinding = (typeof REQUIRED_BINDINGS)[keyof typeof REQUIRED_BINDINGS][number];
+type UnlistedBinding = Exclude<BindingKey, ListedBinding>;
+
+/** Compile-time only: errors with the missing key names when REQUIRED_BINDINGS lags behind Env. */
+export const ALL_BINDINGS_LISTED: [UnlistedBinding] extends [never] ? true : { unlisted: UnlistedBinding } = true;
