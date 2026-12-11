@@ -44,17 +44,14 @@ export interface AuthEnv {
 
 /** Dashboard origins permitted for credentialed CORS + the CSRF same-origin guard. */
 export function dashboardOrigins(env: AuthEnv): string[] {
-  const origins: string[] = [];
-  if (env.DASHBOARD_URL) {
-    try { origins.push(new URL(env.DASHBOARD_URL).origin); } catch { /* ignore */ }
-  }
-  // Only trust the local dev origin when no production dashboard is configured
-  // (or it is itself local). Otherwise production would grant credentialed CORS
-  // + pass the CSRF same-origin guard for http://localhost:4321.
-  if (!env.DASHBOARD_URL || env.DASHBOARD_URL.includes('localhost')) {
-    origins.push('http://localhost:4321');
-  }
-  return origins;
+  let url: URL;
+  try { url = new URL(env.DASHBOARD_URL || ''); } catch { return []; }
+  const origins = [url.origin];
+  // Trust the local dev origin only when the configured dashboard is itself
+  // local. Never by default: a worker without DASHBOARD_URL would otherwise
+  // grant credentialed CORS and pass the CSRF guard for http://localhost:4321.
+  if (url.hostname === 'localhost') origins.push('http://localhost:4321');
+  return [...new Set(origins)];
 }
 
 /** Credentialed CORS headers — echoes the request origin only if it is an allowed dashboard origin. */

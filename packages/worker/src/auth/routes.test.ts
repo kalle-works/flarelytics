@@ -55,8 +55,11 @@ describe('dashboardOrigins / authCorsHeaders', () => {
     expect(origins).not.toContain('http://localhost:4321');
   });
 
-  it('includes localhost only when no production dashboard is configured', () => {
-    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: undefined }))).toContain('http://localhost:4321');
+  it('trusts localhost only when DASHBOARD_URL itself is a localhost URL', () => {
+    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'http://localhost:4321' }))).toContain('http://localhost:4321');
+    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: undefined }))).toEqual([]);
+    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'https://localhost.evil.example' }))).not.toContain('http://localhost:4321');
+    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'https://app.example.com/?from=localhost' }))).not.toContain('http://localhost:4321');
   });
   it('echoes an allowed origin with credentials', () => {
     const req = new Request('https://api/x', { headers: { Origin: 'https://app.flarelytics.dev' } });
