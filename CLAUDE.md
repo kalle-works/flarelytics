@@ -274,6 +274,10 @@ Modeled on helpparibotti's multi-org auth.
 - **Config:** `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URI`,
   `DASHBOARD_URL`, `COOKIE_DOMAIN`, `ADMIN_EMAILS` in `wrangler.toml`; secrets
   `SESSION_SECRET`, `OIDC_CLIENT_SECRET` via `wrangler secret put`.
+  `DASHBOARD_URL` must be an http(s) URL: it is the only trusted dashboard
+  origin and the only post-login/logout target, with no localhost default
+  (login, callback and key-login answer 503 without it). Local dev sets it in
+  `packages/worker/.dev.vars` (copy `.dev.vars.example`).
 - **Backfill:** existing `allowed_origins` sites belong to no org. Superadmins
   (`ADMIN_EMAILS`) see all sites immediately. At rollout, **seed ownership** for
   each currently-tracked hostname so nobody can first-claim it: set

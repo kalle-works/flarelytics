@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback, handleKeyLogin, loginMethods } from './routes';
+import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback, handleKeyLogin, handleLogout, loginMethods } from './routes';
 import { buildOidcFlowCookie } from './oidc';
 import type { AuthEnv } from './routes';
 import { createSessionCookie, buildOrgList, readSession } from './session';
@@ -55,6 +55,14 @@ describe('dashboardOrigins / authCorsHeaders', () => {
     expect(origins).not.toContain('http://localhost:4321');
   });
 
+  it('trusts no origin for a DASHBOARD_URL that is not an http(s) URL (its origin would be "null")', () => {
+    for (const DASHBOARD_URL of ['app.flarelytics.dev', 'data:text/html,x', 'javascript:alert(1)']) {
+      expect(dashboardOrigins(makeEnv({ DASHBOARD_URL })), DASHBOARD_URL).toEqual([]);
+    }
+    const req = new Request('https://api/x', { headers: { Origin: 'null' } });
+    expect(authCorsHeaders(req, makeEnv({ DASHBOARD_URL: 'app.flarelytics.dev' }))['Access-Control-Allow-Origin']).toBeUndefined();
+  });
+
   it('trusts localhost only when DASHBOARD_URL itself is a localhost URL', () => {
     expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'http://localhost:4321' }))).toContain('http://localhost:4321');
     expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: undefined }))).toEqual([]);
@@ -78,6 +86,24 @@ describe('handleLogin', () => {
   it('returns 503 when SSO is not configured', async () => {
     const res = await handleLogin(new Request('https://api/api/auth/login'), makeEnv({ OIDC_ISSUER: undefined }));
     expect(res.status).toBe(503);
+  });
+});
+
+describe('SSO without a dashboard URL', () => {
+  it('answers 503 with a hint at login and callback instead of redirecting to a default dashboard', async () => {
+    const env = makeEnv({ DASHBOARD_URL: undefined });
+    const login = await handleLogin(new Request('https://api/api/auth/login'), env);
+    expect(login.status).toBe(503);
+    expect(((await login.json()) as { hint: string }).hint).toContain('DASHBOARD_URL');
+    const callback = await handleCallback(new Request('https://api/api/auth/oidc/callback?code=c&state=s'), env);
+    expect(callback.status).toBe(503);
+    expect(callback.headers.get('Location')).toBeNull();
+  });
+
+  it('signs out without redirecting anywhere', async () => {
+    const res = await handleLogout(new Request('https://api/api/auth/logout'), makeEnv({ DASHBOARD_URL: undefined }));
+    expect(res.headers.get('Location')).toBeNull();
+    expect(res.headers.get('Set-Cookie')).toContain('Max-Age=0');
   });
 });
 
@@ -270,13 +296,28 @@ describe('API-key login (self-hosted, no OIDC)', () => {
     expect(res.headers.get('Set-Cookie')).toBeNull();
   });
 
-  it('never accepts a key longer than 512 characters, even when it is the configured key', async () => {
-    const longKey = 'k'.repeat(600);
+  it('refuses a submitted key over 512 characters before hashing it', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sign = vi.spyOn(crypto.subtle, 'sign');
     try {
-      const res = await handleKeyLogin(keyLogin(longKey), keyEnv({ QUERY_API_KEY: longKey }), { failureDelayMs: 0 });
+      const res = await handleKeyLogin(keyLogin('k'.repeat(600)), keyEnv(), { failureDelayMs: 0 });
       expect(res.status).toBe(401);
+      expect(sign).not.toHaveBeenCalled();
     } finally { vi.restoreAllMocks(); }
+  });
+
+  it('answers 503 with a hint when the configured QUERY_API_KEY is over 512 characters', async () => {
+    const longKey = 'k'.repeat(600);
+    const res = await handleKeyLogin(keyLogin(longKey), keyEnv({ QUERY_API_KEY: longKey }), { failureDelayMs: 0 });
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+    expect(((await res.json()) as { hint: string }).hint).toContain('QUERY_API_KEY');
+  });
+
+  it('answers 503 for a DASHBOARD_URL that is not an http(s) URL', async () => {
+    const res = await handleKeyLogin(keyLogin(KEY, { Origin: 'null' }), keyEnv({ DASHBOARD_URL: 'app.flarelytics.dev' }), { failureDelayMs: 0 });
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
   });
 
   it('logs a failed attempt without the submitted key', async () => {

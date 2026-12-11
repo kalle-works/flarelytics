@@ -42,10 +42,27 @@ export interface AuthEnv {
   ALLOWED_ORIGINS?: string;
 }
 
+/**
+ * DASHBOARD_URL as a URL, or null when it is unset or not an http(s) URL.
+ * Anything else (`app.example.com` without a scheme, `data:`, ...) has the
+ * opaque origin "null", which sandboxed and data: pages also send, so it must
+ * never become a trusted origin.
+ */
+export function dashboardUrl(env: AuthEnv): URL | null {
+  try {
+    const url = new URL(env.DASHBOARD_URL || '');
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+const DASHBOARD_URL_HINT = 'Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard\'s http(s) URL (e.g. https://app.example.com; http://localhost:4321 in .dev.vars for local development) and deploy.';
+
 /** Dashboard origins permitted for credentialed CORS + the CSRF same-origin guard. */
 export function dashboardOrigins(env: AuthEnv): string[] {
-  let url: URL;
-  try { url = new URL(env.DASHBOARD_URL || ''); } catch { return []; }
+  const url = dashboardUrl(env);
+  if (!url) return [];
   const origins = [url.origin];
   // Trust the local dev origin only when the configured dashboard is itself
   // local. Never by default: a worker without DASHBOARD_URL would otherwise
@@ -69,8 +86,15 @@ export function authCorsHeaders(request: Request, env: AuthEnv): Record<string, 
   return headers;
 }
 
-function homeUrl(env: AuthEnv): string {
-  return env.DASHBOARD_URL || 'http://localhost:4321/';
+/** Where sign-in and sign-out return to: the configured dashboard, never a default. */
+function homeUrl(env: AuthEnv): string | null {
+  return dashboardUrl(env)?.href ?? null;
+}
+
+function dashboardUrlMissing(): Response {
+  return new Response(JSON.stringify({ error: 'DASHBOARD_URL is not set or invalid', hint: DASHBOARD_URL_HINT }), {
+    status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
 }
 
 function originOf(request: Request): string {
@@ -92,10 +116,9 @@ export function safeReturnTo(raw: unknown): string {
   return raw;
 }
 
-/** Resolve a return_to path into an absolute dashboard URL. */
-function dashboardRedirect(env: AuthEnv, returnTo: string): string {
-  const base = homeUrl(env).replace(/\/+$/, '');
-  return base + safeReturnTo(returnTo);
+/** Resolve a return_to path into an absolute dashboard URL (homeUrl is checked by the caller). */
+function dashboardRedirect(home: string, returnTo: string): string {
+  return home.replace(/\/+$/, '') + safeReturnTo(returnTo);
 }
 
 export async function handleLogin(request: Request, env: AuthEnv): Promise<Response> {
@@ -103,6 +126,9 @@ export async function handleLogin(request: Request, env: AuthEnv): Promise<Respo
   if (!issuer || !clientId || !secret) {
     return new Response('SSO is not configured', { status: 503 });
   }
+  // Sign-in ends with a redirect to the dashboard; without a configured one
+  // there is nowhere safe to send the user.
+  if (!homeUrl(env)) return dashboardUrlMissing();
   const redirectUri = env.OIDC_REDIRECT_URI || originOf(request) + CALLBACK_PATH;
   const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
   const { verifier, challenge } = await generatePkce();
@@ -122,6 +148,8 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
   if (!issuer || !clientId || !secret) {
     return new Response('SSO is not configured', { status: 503 });
   }
+  const home = homeUrl(env);
+  if (!home) return dashboardUrlMissing();
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
@@ -183,7 +211,7 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
   // refresh without re-login.
   if (refreshToken) await storeRefreshToken(env, sid, refreshToken);
 
-  const headers = new Headers({ Location: dashboardRedirect(env, flow.return_to), 'Cache-Control': 'no-store' });
+  const headers = new Headers({ Location: dashboardRedirect(home, flow.return_to), 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', cookieHeader);
   headers.append('Set-Cookie', clearFlow);
   return new Response(null, { status: 302, headers });
@@ -201,13 +229,21 @@ export async function handleLogout(request: Request, env: AuthEnv): Promise<Resp
   }
   const clearSession = clearSessionCookieHeader(env.COOKIE_DOMAIN);
   const clearFlow = clearOidcFlowCookieHeader();
-  let redirectUrl = homeUrl(env);
+  const home = homeUrl(env);
+  if (!home) {
+    // No dashboard to return to: clear the cookies and say so.
+    const headers = new Headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    headers.append('Set-Cookie', clearSession);
+    headers.append('Set-Cookie', clearFlow);
+    return new Response('Signed out.', { status: 200, headers });
+  }
+  let redirectUrl = home;
   // OIDC end-session only for SSO deployments. API-key sessions are honoured
   // only while OIDC is not configured, so signing out of one just clears the
   // cookie and returns to the dashboard.
   if (issuer && isOidcConfigured(env)) {
     try {
-      redirectUrl = (await buildEndSessionUrl({ issuer, postLogoutRedirectUri: homeUrl(env) })) || homeUrl(env);
+      redirectUrl = (await buildEndSessionUrl({ issuer, postLogoutRedirectUri: home })) || home;
     } catch { /* fall back to home */ }
   }
   const headers = new Headers({ Location: redirectUrl });
@@ -347,12 +383,17 @@ export async function handleKeyLogin(
   }
   // The CSRF guard below only means something against an explicit dashboard
   // origin; never fall back to a default one for a full-access sign-in.
-  if (!env.DASHBOARD_URL) {
-    return json({ error: 'DASHBOARD_URL is not set', hint: 'API-key sign-in only accepts requests from the dashboard\'s origin. Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard URL (e.g. https://app.example.com) and deploy.' }, 503);
+  if (!dashboardUrl(env)) {
+    return json({ error: 'DASHBOARD_URL is not set or invalid', hint: `API-key sign-in only accepts requests from the dashboard's origin. ${DASHBOARD_URL_HINT}` }, 503);
   }
   if (!isSameOrigin(request, dashboardOrigins(env))) return json({ error: 'Forbidden' }, 403);
   if (!env.QUERY_API_KEY) {
     return json({ error: 'API-key login is not configured', hint: 'Set the key with `wrangler secret put QUERY_API_KEY`, then sign in with it.' }, 503);
+  }
+  // Submitted keys over the cap are refused before hashing, so a longer
+  // configured key could never sign in: say so instead of answering 401.
+  if (env.QUERY_API_KEY.length > KEY_LOGIN_MAX_KEY_LENGTH) {
+    return json({ error: 'QUERY_API_KEY is too long for API-key sign-in', hint: `Key sign-in accepts keys up to ${KEY_LOGIN_MAX_KEY_LENGTH} characters. Rotate to a shorter key with \`wrangler secret put QUERY_API_KEY\` (e.g. \`openssl rand -hex 32\`).` }, 503);
   }
   const secret = env.SESSION_SECRET;
   if (!secret) {

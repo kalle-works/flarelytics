@@ -13,6 +13,19 @@ npm run dev
 
 Requires Node.js 22+ and a Cloudflare account for worker development.
 
+To sign in to the local dashboard against the local worker, give the worker
+its local settings first:
+
+```bash
+cp packages/worker/.dev.vars.example packages/worker/.dev.vars
+```
+
+`.dev.vars` sets `DASHBOARD_URL=http://localhost:4321`, `SESSION_SECRET` and
+`QUERY_API_KEY` for `wrangler dev`. The worker trusts and redirects only to
+the dashboard in `DASHBOARD_URL`; without it, sign-in answers 503. Build or
+run the dashboard with `PUBLIC_API_BASE=http://localhost:8787` (in dev mode
+`?worker=http://localhost:8787` works too) and sign in with the key.
+
 ## Development tools
 
 - **Node.js 24** — pinned in `.nvmrc` (minimum 22.23.4), run `nvm use` to switch
