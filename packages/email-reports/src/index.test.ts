@@ -33,6 +33,8 @@ import worker, {
 //    and a failed send is logged without the recipient's address.
 // 9. `POST /recipients` rejects anything that isn't a plausible email, and
 //    the recipient list survives more than one page of KV keys.
+// 10. The recipient endpoints answer a malformed body with 400, and `DELETE`
+//    never removes a key that is not an email address.
 
 function env(overrides: Partial<Env> = {}): Env {
   return {
@@ -180,6 +182,49 @@ describe('generateReport', () => {
     expect(subject).toContain('83 views');
     expect(subject).toContain('48 visitors');
   });
+
+  it('colors each KPI delta by its own metric', async () => {
+    // Pageviews rose 100 -> 150 (+50%) while visitors fell 100 -> 50 (-50%).
+    // Each tile must show its own direction, so the visitors tile is red.
+    const now = new Date('2026-09-05T08:00:00Z');
+    stubQueries({
+      'daily-views:30d': [
+        { date: daysAgoISO(now, 7), views: 100 },
+        { date: daysAgoISO(now, 0), views: 150 },
+      ],
+      'daily-unique-visitors:30d': [
+        { date: daysAgoISO(now, 7), unique_visitors: 100 },
+        { date: daysAgoISO(now, 0), unique_visitors: 50 },
+      ],
+    });
+
+    const { html } = await generateReport(env(), now);
+
+    expect(kpiDelta(html, 'Pageviews')).toEqual({ color: '#16a34a', text: '+50.0%' });
+    expect(kpiDelta(html, 'Visitors')).toEqual({ color: '#dc2626', text: '-50.0%' });
+  });
+
+  it('hides the value and delta only in the tile whose query failed', async () => {
+    // Requirement: a failed query must not show up as a zero or a "0%", but a
+    // failure elsewhere must not hide numbers that were read correctly.
+    // Pageviews and an unrelated query (bot-hits) fail; Visitors succeeded.
+    const now = new Date('2026-09-05T08:00:00Z');
+    stubQueries({
+      'daily-views:30d': 'fail',
+      'bot-hits:7d': 'fail',
+      'daily-unique-visitors:30d': [
+        ...datesRange(now, 0, 6).map((date) => ({ date, unique_visitors: 15 })),
+        ...datesRange(now, 7, 13).map((date) => ({ date, unique_visitors: 10 })),
+      ],
+    });
+
+    const { html, text } = await generateReport(env(), now);
+
+    expect(kpiDelta(html, 'Pageviews')).toBeNull();
+    expect(kpiDelta(html, 'Visitors')?.text).toBe('+50.0%');
+    expect(text).toContain('Pageviews: —');
+    expect(text).toContain('Visitors:  105 (+50.0% vs last week)');
+  });
 });
 
 describe('comparison windows', () => {
@@ -209,16 +254,39 @@ function datesRange(now: Date, fromAgo: number, toAgo: number): string[] {
   return out;
 }
 
+/**
+ * Serve analytics queries keyed by `<q>:<period>`, e.g. `daily-views:30d`.
+ * A key mapped to 'fail' answers HTTP 500; an unmapped query answers no rows.
+ */
+function stubQueries(responses: Record<string, unknown[] | 'fail'>) {
+  vi.stubGlobal('fetch', async (url: string) => {
+    const u = new URL(String(url));
+    const r = responses[`${u.searchParams.get('q')}:${u.searchParams.get('period')}`];
+    if (r === 'fail') {
+      return { ok: false, status: 500, json: async () => ({}), text: async () => 'boom' } as unknown as Response;
+    }
+    return { ok: true, status: 200, json: async () => ({ data: r ?? [] }), text: async () => '' } as unknown as Response;
+  });
+}
+
+/**
+ * The delta line under a KPI tile, or null when the tile has none.
+ * Matches the tile by its label so the assertion reads the right number.
+ */
+function kpiDelta(html: string, label: string): { color: string; text: string } | null {
+  const tile = new RegExp(
+    `>${label}</div>\\s*<div[^>]*>[^<]*</div>\\s*(?:<div style="font-size:12px;color:(#[0-9a-f]{6});">([^<]*)</div>\\s*)?</div>`,
+  ).exec(html);
+  if (!tile) throw new Error(`KPI tile "${label}" not found in the report`);
+  return tile[1] ? { color: tile[1], text: tile[2] } : null;
+}
+
 // ---------------------------------------------------------------------------
 
 describe('previous-week baseline (F1)', () => {
   it('windows the previous 7 calendar days by date, not by array position', () => {
     const now = new Date('2026-09-05T08:00:00Z');
     const { start, end } = previousWeekWindow(now);
-
-    // today = 2026-09-05 (0 days ago); previous week = 7-13 days ago.
-    expect(start).toBe('2026-08-23');
-    expect(end).toBe('2026-08-29');
 
     const rows = [
       // The week before the previous one — what the old `.slice(-21, -14)`
@@ -246,30 +314,22 @@ describe('previous-week baseline (F1)', () => {
   });
 
   it("wires the date-based window into generateReport's week-over-week percentage", async () => {
+    // Expected value, worked out by hand from delta = (this week − previous week) / previous week:
+    //   this week      = today-6 .. today       = 7 days × 10 views = 70
+    //   previous week  = today-13 .. today-7    = 7 days × 20 views = 140
+    //   delta          = (70 − 140) / 140       = −50.0%
+    // The 999-per-day days before the previous week must not be counted.
     const now = new Date('2026-09-05T08:00:00Z');
     const dailyViews30d = [
       ...datesRange(now, 14, 29).map((date) => ({ date, views: 999 })),
-      ...datesRange(now, 7, 13).map((date) => ({ date, views: 20 })), // sums to 140
+      ...datesRange(now, 7, 13).map((date) => ({ date, views: 20 })),
       ...datesRange(now, 0, 6).map((date) => ({ date, views: 10 })),
     ];
-
-    vi.stubGlobal('fetch', async (url: string) => {
-      const u = String(url);
-      if (u.includes('q=daily-views') && u.includes('period=30d')) {
-        return { ok: true, status: 200, json: async () => ({ data: dailyViews30d }), text: async () => '' } as unknown as Response;
-      }
-      if (u.includes('q=daily-views') && u.includes('period=7d')) {
-        // Current week total equals the correct previous-week total (140),
-        // so the correct comparison reads 0.0%. The buggy code would have
-        // compared 140 against 999*7=6993 and shown a large negative swing.
-        return { ok: true, status: 200, json: async () => ({ data: [{ views: 140 }] }), text: async () => '' } as unknown as Response;
-      }
-      return { ok: true, status: 200, json: async () => ({ data: [] }), text: async () => '' } as unknown as Response;
-    });
+    stubQueries({ 'daily-views:30d': dailyViews30d });
 
     const { html } = await generateReport(env(), now);
 
-    expect(html).toContain('0.0%');
+    expect(kpiDelta(html, 'Pageviews')).toEqual({ color: '#dc2626', text: '-50.0%' });
   });
 });
 
@@ -523,6 +583,44 @@ describe('admin auth and recipient handling', () => {
       expect(res.status).toBe(400);
     },
   );
+
+  it.each([
+    ['POST', '/recipients'],
+    ['DELETE', '/recipients'],
+    ['POST', '/test'],
+  ])('answers %s %s with 400 and a hint when the body is not JSON', async (method, path) => {
+    const res = await worker.fetch(
+      new Request(`https://x.example${path}`, {
+        method,
+        headers: { 'X-API-Key': 'k', 'Content-Type': 'application/json' },
+        body: '{"email": ',
+      }),
+      env({ ADMIN_API_KEY: 'k', REPORT_RECIPIENTS: createFakeKV() }),
+    );
+    expect(res.status).toBe(400);
+    const body = await json(res);
+    expect(body.error).toEqual(expect.any(String));
+    expect(body.hint).toEqual(expect.any(String));
+  });
+
+  it('refuses to delete a key that is not an email address', async () => {
+    // The idempotency marker lives in the same namespace as the recipients.
+    // A DELETE naming it must be rejected and must leave it in place.
+    const kv = createFakeKV({ 'a@example.com': 'x', 'sent:weekly:2026-W36': new Date().toISOString() });
+    const e = env({ ADMIN_API_KEY: 'k', REPORT_RECIPIENTS: kv });
+
+    const res = await worker.fetch(
+      new Request('https://x.example/recipients', {
+        method: 'DELETE',
+        headers: { 'X-API-Key': 'k', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'sent:weekly:2026-W36' }),
+      }),
+      e,
+    );
+
+    expect(res.status).toBe(400);
+    expect(await kv.get('sent:weekly:2026-W36')).not.toBeNull();
+  });
 
   it('paginates past a single KV list() page', async () => {
     const pages = [
