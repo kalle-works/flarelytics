@@ -37,8 +37,9 @@ export interface Env {
   ENG_DATASET?: string;
   SHARE_DATASET?: string;
 
-  // Multi-organization SSO (palvelureppu OIDC). When unset, the auth endpoints
-  // return 503 and the worker keeps working with the legacy X-API-Key only.
+  // Multi-organization SSO (palvelureppu OIDC). When unset, the SSO endpoints
+  // return 503 and the dashboard signs in with QUERY_API_KEY instead
+  // (POST /api/auth/key-login), which still needs SESSION_SECRET.
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;
   OIDC_CLIENT_SECRET?: string;

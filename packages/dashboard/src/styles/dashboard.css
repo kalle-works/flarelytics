@@ -115,6 +115,8 @@ body {
 .gate-note { margin-top: 1rem; font-size: 0.8125rem; color: var(--ink-muted); }
 .gate-note.text-error { color: var(--red); }
 .gate--left { text-align: left; }
+.key-form { display: flex; flex-direction: column; gap: 0.5rem; text-align: left; }
+.key-form .input { width: 100%; }
 .setup-lead { font-size: 0.9375rem; color: var(--ink-secondary); margin: 1.5rem 0; }
 .setup-steps { font-size: 0.875rem; color: var(--ink-secondary); line-height: 1.8; padding-left: 1.25rem; }
 .setup-url { margin-top: 1rem; padding: 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }

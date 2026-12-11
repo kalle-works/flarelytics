@@ -28,7 +28,7 @@
  */
 
 import { base64urlEncode, randomBytes } from './crypto';
-import { addKvAllowedOrigins, removeKvAllowedOrigins, assertKvAllowedOriginsWritable } from '../allowed-origins';
+import { addKvAllowedOrigins, removeKvAllowedOrigins, assertKvAllowedOriginsWritable, fetchAllowedOrigins } from '../allowed-origins';
 import { bareHostname } from '../hostname';
 
 const CLAIM_TTL_SECS = 30 * 24 * 60 * 60; // pending claims expire after 30 days
@@ -73,6 +73,20 @@ export async function listOwnedSites(kv: KVNamespace, orgId: string): Promise<Or
   const sites = (await listSites(kv, orgId)).filter((s) => typeof s?.hostname === 'string' && bareHostname(s.hostname) === s.hostname);
   const owners = await Promise.all(sites.map((s) => siteOwner(kv, s.hostname)));
   return sites.filter((_, i) => owners[i] === orgId);
+}
+
+/**
+ * Every site on the /track allowlist (ALLOWED_ORIGINS plus the KV list) as
+ * bare hostnames. This is the site list of an API-key session, which belongs
+ * to no organization and may query any site.
+ */
+export async function listAllowlistedSites(env: { ALLOWED_ORIGINS?: string; SITE_CONFIG: KVNamespace }): Promise<OrgSite[]> {
+  const origins = await fetchAllowedOrigins({ ALLOWED_ORIGINS: env.ALLOWED_ORIGINS || '', SITE_CONFIG: env.SITE_CONFIG });
+  const hosts = new Set<string>();
+  for (const origin of origins) {
+    try { hosts.add(bareHostname(new URL(origin).hostname)); } catch { /* not a URL: /track never matches it either */ }
+  }
+  return [...hosts].map((hostname) => ({ hostname, label: hostname }));
 }
 
 /**

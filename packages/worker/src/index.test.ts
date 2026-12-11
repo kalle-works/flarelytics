@@ -1492,6 +1492,63 @@ describe('multi-org auth — /admin/sites (org-scoped)', () => {
 
 });
 
+// ── API-key dashboard sessions (self-hosted, no OIDC) ────────────────────────
+describe('API-key login → dashboard session', () => {
+  const SECRET = 'test-session-secret-at-least-32-chars-long';
+  const ORIGIN = 'https://app.flarelytics.dev';
+
+  // No OIDC_* vars: this is a self-hosted deployment. makeEnv's key is 'test-key'.
+  function keyEnv(over: Record<string, unknown> = {}) {
+    return makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: ORIGIN, CF_ACCOUNT_ID: 'acct', CF_API_TOKEN: 'tok', ...over });
+  }
+
+  async function signIn(env: ReturnType<typeof keyEnv>): Promise<string> {
+    const res = await worker.fetch(new Request('https://worker.test/api/auth/key-login', {
+      method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'test-key' }),
+    }), env, {} as ExecutionContext);
+    expect(res.status).toBe(200);
+    return /__Secure-fl_session=[^;]+/.exec(res.headers.get('Set-Cookie') ?? '')![0];
+  }
+
+  it('a correct key yields a cookie that lists the allowlisted sites and can query any of them', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+
+    const me = await worker.fetch(new Request('https://worker.test/api/auth/me', { headers: { Cookie: cookie } }), env, {} as ExecutionContext);
+    const body = await me.json() as { kind: string; sites: { hostname: string }[] };
+    expect(body.kind).toBe('api_key');
+    expect(body.sites.map((s) => s.hostname).sort()).toEqual(['example.com', 'kiiru.fi']);
+
+    // The Sites panel lists the same sites through /admin/sites.
+    const panel = await worker.fetch(new Request('https://worker.test/admin/sites', { headers: { Cookie: cookie } }), env, {} as ExecutionContext);
+    expect(panel.status).toBe(200);
+    expect(((await panel.json()) as { sites: { hostname: string }[] }).sites.map((s) => s.hostname).sort()).toEqual(['example.com', 'kiiru.fi']);
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [], meta: [] }), { status: 200 }));
+    try {
+      for (const site of ['example.com', 'kiiru.fi']) {
+        const res = await worker.fetch(
+          new Request(`https://worker.test/query?q=top-pages&site=${site}`, { headers: { Cookie: cookie } }),
+          env, {} as ExecutionContext,
+        );
+        expect(res.status).toBe(200);
+      }
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('rotating QUERY_API_KEY ends an existing session', async () => {
+    const env = keyEnv();
+    const cookie = await signIn(env);
+    const rotated = { ...env, QUERY_API_KEY: 'rotated-key' };
+    const res = await worker.fetch(
+      new Request('https://worker.test/query?q=top-pages&site=example.com', { headers: { Cookie: cookie } }),
+      rotated, {} as ExecutionContext,
+    );
+    expect(res.status).toBe(401);
+  });
+});
+
 // ── Timing-safe X-API-Key comparisons ─────────────────────────────────────────
 // makeEnv()'s QUERY_API_KEY is 'test-key' (8 chars). 'test-kex' is the same
 // length, differing only in the last byte — a key that would defeat a naive

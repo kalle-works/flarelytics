@@ -16,10 +16,17 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   <div id="auth-gate" class="gate">
     <span class="gate-mark"><Logo size={40} /></span>
     <h1 class="gate-title">flarelytics</h1>
-    <p class="gate-text">Sign in to view your analytics.</p>
-    <button id="login-btn" type="button" class="btn btn--dark btn--block">Sign in</button>
-    <p id="auth-error" class="gate-note text-error" hidden></p>
-    <p id="auth-empty" class="gate-note" hidden>Your account does not belong to an organization yet. Ask an admin to invite you.</p>
+    <p id="gate-text" class="gate-text">Sign in to view your analytics.</p>
+    <!-- One of these is shown, depending on what GET /api/auth/methods reports -->
+    <button id="login-btn" type="button" class="btn btn--dark btn--block" hidden>Sign in</button>
+    <form id="key-form" class="key-form" hidden>
+      <label class="mono-label" for="key-input">API key</label>
+      <input id="key-input" name="key" type="password" class="input" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="auth-error" />
+      <button id="key-submit" type="submit" class="btn btn--dark btn--block">Sign in</button>
+    </form>
+    <p id="auth-none" class="gate-note" hidden>This worker has no sign-in method configured. Set QUERY_API_KEY (or the OIDC_* variables for SSO) on the worker and reload.</p>
+    <p id="auth-error" class="gate-note text-error" role="alert" hidden></p>
+    <p id="auth-empty" class="gate-note" hidden></p>
   </div>
 
   <!-- Dashboard -->
@@ -502,6 +509,7 @@ import { createLoadGuard } from '../lib/load-guard';
 import { createDisclosure } from '../lib/disclosure';
 import { normalizeHostname } from '../lib/hostname';
 import { parseUrlState, withUrlState, nearestPeriod } from '../lib/url-state';
+import { signInView, keyLoginErrorMessage } from '../lib/sign-in';
 
 // Because this is an ES module, `chart.js/auto` is fully resolved before any
 // of this module's top-level code runs, so there is no race between the
@@ -660,8 +668,8 @@ document.addEventListener('keydown', function(e) {
 
 // ---- Session -----------------------------------------------------------------
 // Derived from /api/auth/me. No secrets stored in the browser.
-// { sites: [{site,label}], current, orgs: [{id,name,role}], active_org, role }
-var session = { sites: [], current: 0, orgs: [], active_org: null, role: null };
+// { kind: 'sso'|'api_key', sites: [{site,label}], current, orgs: [{id,name,role}], active_org, role }
+var session = { kind: null, sites: [], current: 0, orgs: [], active_org: null, role: null };
 
 var authGate = $('auth-gate');
 var dashboard = $('dashboard');
@@ -767,6 +775,7 @@ function bootstrap(preferSite) {
   if (!WORKER) { showLogin('No analytics worker configured.'); return; }
   apiJson('/api/auth/me')
     .then(function(me) {
+      session.kind = me.kind || 'sso';
       session.orgs = me.orgs || [];
       session.active_org = me.active_org || null;
       session.role = me.role || null;
@@ -775,12 +784,14 @@ function bootstrap(preferSite) {
       renderOrgSwitcher();
 
       if (!session.sites.length) {
+        if (session.kind === 'api_key') {
+          // API-key session: its sites are the worker's /track allowlist.
+          showGateNote('No sites are on the worker\'s allowlist yet. Add your site\'s origin to ALLOWED_ORIGINS in wrangler.toml, deploy, and reload.');
+          return;
+        }
         if (!session.active_org) {
           // Signed in, but not a member of any organization.
-          authGate.hidden = false;
-          dashboard.hidden = true;
-          $('login-btn').hidden = true;
-          authEmpty.hidden = false;
+          showGateNote('Your account does not belong to an organization yet. Ask an admin to invite you.');
           return;
         }
         // The organization owns no sites yet (or its last one was removed):
@@ -851,17 +862,90 @@ function handleAuthError(err) {
   }
 }
 
+// ---- Sign-in ---------------------------------------------------------------
+// The worker offers SSO or, on self-hosted installs without OIDC, an API-key
+// form. The key goes only into the key-login request body; the browser keeps
+// the HttpOnly session cookie the worker sets, never the key.
+var keyForm = $('key-form');
+var keyInput = $('key-input');
+var keySubmit = $('key-submit');
+var loginMethods = null;
+
+function loadLoginMethods() {
+  if (loginMethods) return Promise.resolve(loginMethods);
+  return fetch(WORKER + '/api/auth/methods', { credentials: 'include' })
+    .then(function(r) { return r.ok ? r.json() : null; })
+    .catch(function() { return null; })
+    .then(function(m) { if (m) loginMethods = m; return m; });
+}
+
+// view: 'sso' | 'api_key' | 'none', or null to hide every sign-in control.
+function renderSignIn(view) {
+  $('login-btn').hidden = view !== 'sso';
+  keyForm.hidden = view !== 'api_key';
+  $('auth-none').hidden = view !== 'none';
+  $('gate-text').textContent = view === 'api_key'
+    ? 'Sign in with the worker\'s API key (QUERY_API_KEY).'
+    : 'Sign in to view your analytics.';
+  if (view === 'api_key') keyInput.focus();
+}
+
+function setAuthError(msg) {
+  if (msg) { authError.textContent = msg; authError.hidden = false; }
+  else { authError.hidden = true; authError.textContent = ''; }
+}
+
+// Signed in, but there is nothing to show: explain why, without sign-in controls.
+function showGateNote(text) {
+  authGate.hidden = false;
+  dashboard.hidden = true;
+  renderSignIn(null);
+  setAuthError('');
+  authEmpty.textContent = text;
+  authEmpty.hidden = false;
+}
+
 function showLogin(msg) {
   dashboard.hidden = true;
   authGate.hidden = false;
-  $('login-btn').hidden = false;
   authEmpty.hidden = true;
-  if (msg) { authError.textContent = msg; authError.hidden = false; }
-  else { authError.hidden = true; }
+  setAuthError(msg);
+  if (!WORKER) { renderSignIn(null); return; }
+  loadLoginMethods().then(function(m) { renderSignIn(signInView(m)); });
 }
 
 $('login-btn').addEventListener('click', function() {
   location.href = WORKER + '/api/auth/login?return_to=' + encodeURIComponent('/' + location.search);
+});
+
+keyForm.addEventListener('submit', function(e) {
+  e.preventDefault();
+  var key = keyInput.value;
+  if (!key) { setAuthError('Enter the API key.'); keyInput.focus(); return; }
+  keySubmit.disabled = true;
+  setAuthError('');
+  fetch(WORKER + '/api/auth/key-login', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: key }),
+  })
+    .then(function(r) { return r.json().catch(function() { return null; }).then(function(b) { return { status: r.status, body: b }; }); })
+    .then(function(res) {
+      keySubmit.disabled = false;
+      if (res.status === 200) {
+        keyInput.value = '';
+        bootstrap();
+        return;
+      }
+      setAuthError(keyLoginErrorMessage(res.status, res.body));
+      keyInput.select();
+      keyInput.focus();
+    })
+    .catch(function() {
+      keySubmit.disabled = false;
+      setAuthError('Could not reach the analytics worker.');
+    });
 });
 
 $('logout-btn').addEventListener('click', function() {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback } from './routes';
+import { safeReturnTo, dashboardOrigins, authCorsHeaders, handleMe, handleSwitchOrg, handleLogin, handleCallback, handleKeyLogin, loginMethods } from './routes';
 import { buildOidcFlowCookie } from './oidc';
 import type { AuthEnv } from './routes';
 import { createSessionCookie, buildOrgList, readSession } from './session';
@@ -217,5 +217,48 @@ describe('handleSwitchOrg', () => {
       body: JSON.stringify({ org_id: 'u1' }),
     }), env);
     expect(res.status).toBe(401);
+  });
+});
+
+describe('API-key login (self-hosted, no OIDC)', () => {
+  const ORIGIN = 'https://app.flarelytics.dev';
+  const KEY = 'self-hosted-query-api-key';
+
+  function keyEnv(over: Partial<AuthEnv> = {}): AuthEnv {
+    return makeEnv({ OIDC_ISSUER: undefined, OIDC_CLIENT_ID: undefined, QUERY_API_KEY: KEY, ...over });
+  }
+  function keyLogin(key: unknown, headers: Record<string, string> = { Origin: ORIGIN }) {
+    return new Request('https://api/api/auth/key-login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ key }),
+    });
+  }
+
+  it('offers exactly one sign-in method: SSO when OIDC is configured, the API key otherwise', () => {
+    expect(loginMethods(makeEnv({ QUERY_API_KEY: KEY }))).toEqual({ oidc: true, apiKey: false });
+    expect(loginMethods(keyEnv())).toEqual({ oidc: false, apiKey: true });
+  });
+
+  it('answers a wrong key with 401 and sets no cookie', async () => {
+    const res = await handleKeyLogin(keyLogin('self-hosted-query-api-kez'), keyEnv(), { failureDelayMs: 0 });
+    expect(res.status).toBe(401);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('is unavailable when OIDC is configured, even with the right key', async () => {
+    const res = await handleKeyLogin(keyLogin(KEY), makeEnv({ QUERY_API_KEY: KEY }), { failureDelayMs: 0 });
+    expect(res.status).toBe(404);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('rejects a cross-origin POST with the right key (CSRF) and sets no cookie', async () => {
+    const res = await handleKeyLogin(keyLogin(KEY, { Origin: 'https://evil.example' }), keyEnv(), { failureDelayMs: 0 });
+    expect(res.status).toBe(403);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('answers 503 with a wrangler hint when SESSION_SECRET is unset', async () => {
+    const res = await handleKeyLogin(keyLogin(KEY), keyEnv({ SESSION_SECRET: undefined }), { failureDelayMs: 0 });
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { hint: string }).hint).toContain('wrangler secret put SESSION_SECRET');
   });
 });

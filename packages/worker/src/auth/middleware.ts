@@ -41,7 +41,7 @@ export function canView(session: SessionPayload): boolean {
 /** Throws a 403 Response if the active role is not in the allowed set. */
 export function requireOrgRole(session: SessionPayload, roles: string[]): void {
   if (!roles.includes(activeRole(session) ?? '')) {
-    throw new Response(JSON.stringify({ error: 'Rooli ei riitä tähän toimintoon' }), {
+    throw new Response(JSON.stringify({ error: 'Insufficient role for this action' }), {
       status: 403, headers: { 'Content-Type': 'application/json' },
     });
   }
@@ -54,8 +54,16 @@ export function isAdminEmail(adminEmails: string | undefined, email: string | un
 }
 
 /**
- * Confirm the active org owns `site` (hostname). Superadmins (ADMIN_EMAILS) see
- * every site. Throws a 403 Response otherwise. Returns the resolved org id.
+ * Sessions that may read and configure every site: superadmins (ADMIN_EMAILS)
+ * and API-key sessions, which carry the same power as the X-API-Key header.
+ */
+export function hasFullAccess(session: SessionPayload, adminEmails: string | undefined): boolean {
+  return session.kind === 'api_key' || isAdminEmail(adminEmails, session.email);
+}
+
+/**
+ * Confirm the active org owns `site` (hostname). Full-access sessions
+ * (hasFullAccess) see every site. Throws a 403 Response otherwise. Returns the resolved org id.
  * The org needs both a list entry and the bare owner key for the site; legacy
  * `www.` list entries and owner keys grant nothing.
  *
@@ -70,7 +78,7 @@ export async function assertSiteAccess(
   adminEmails?: string,
 ): Promise<string> {
   const orgId = activeOrgId(session);
-  if (isAdminEmail(adminEmails, session.email)) return orgId ?? '';
+  if (hasFullAccess(session, adminEmails)) return orgId ?? '';
   if (!orgId) throw forbidden();
   if (!site || bareHostname(site) !== site) throw forbidden();
   const sites = await listSites(kv, orgId);

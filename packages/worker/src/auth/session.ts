@@ -40,6 +40,34 @@ export interface SessionPayload {
   orgs_refreshed_at: number;
   iat: number;
   exp: number;
+  /**
+   * Absent for SSO sessions. `api_key` marks a session issued by
+   * POST /api/auth/key-login on a deployment without OIDC: it has no user or
+   * org and the same full access as the X-API-Key header.
+   */
+  kind?: 'api_key';
+  /** API-key sessions only: apiKeyFingerprint() of the QUERY_API_KEY that was used to sign in. */
+  key_fp?: string;
+}
+
+/**
+ * What readSession needs to decide whether an API-key session is still valid.
+ * Without it, API-key sessions are rejected (fail closed), so a caller that
+ * forgets the check can never honour one.
+ */
+export interface ApiKeySessionCheck {
+  /** The current QUERY_API_KEY. A session signed in with an older key no longer matches. */
+  queryApiKey?: string;
+  /** API-key sessions are only honoured while OIDC is not configured. */
+  oidcConfigured: boolean;
+}
+
+/** Env fields every session read needs. */
+export interface SessionEnv {
+  SESSION_SECRET?: string;
+  QUERY_API_KEY?: string;
+  OIDC_ISSUER?: string;
+  OIDC_CLIENT_ID?: string;
 }
 
 export interface CookieOptions {
@@ -68,6 +96,32 @@ export function buildOrgList(sub: string | null, claimOrgs?: Array<{ id?: string
   return list;
 }
 
+/** SSO is available when the provider and client are configured (the secret is checked where it is used). */
+export function isOidcConfigured(env: Pick<SessionEnv, 'OIDC_ISSUER' | 'OIDC_CLIENT_ID'>): boolean {
+  return !!(env.OIDC_ISSUER && env.OIDC_CLIENT_ID);
+}
+
+/**
+ * Short, non-reversible fingerprint of QUERY_API_KEY stored in API-key
+ * sessions: the first 16 hex chars of HMAC-SHA256(SESSION_SECRET, key). It
+ * lets every request confirm the key has not been rotated since sign-in
+ * without putting the key (or a plain hash of it) in the cookie.
+ */
+export async function apiKeyFingerprint(secret: string, apiKey: string): Promise<string> {
+  const mac = await hmacSha256(secret, 'flarelytics-api-key-session:' + apiKey);
+  let hex = '';
+  for (let i = 0; i < 8; i++) hex += mac[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** Read the request's session with the API-key checks derived from env. Use this in handlers. */
+export function readRequestSession(request: Request, env: SessionEnv): Promise<SessionPayload | null> {
+  return readSession(request, env.SESSION_SECRET || '', {
+    queryApiKey: env.QUERY_API_KEY,
+    oidcConfigured: isOidcConfigured(env),
+  });
+}
+
 function buildCookieHeader(name: string, value: string, maxAge: number, opts: CookieOptions): string {
   const attrs = [`${name}=${value}`, `Path=/`, `HttpOnly`, `Secure`, `Max-Age=${maxAge}`];
   if (opts.cookieDomain) {
@@ -83,7 +137,7 @@ function buildCookieHeader(name: string, value: string, maxAge: number, opts: Co
 export async function createSessionCookie(
   {
     email, name, picture, sub, orgs, active_org, secret,
-    sid: keepSid, exp: keepExp, orgs_refreshed_at, cookieDomain,
+    sid: keepSid, exp: keepExp, orgs_refreshed_at, cookieDomain, kind, key_fp,
   }: {
     email: string;
     name?: string;
@@ -96,9 +150,11 @@ export async function createSessionCookie(
     exp?: number;
     orgs_refreshed_at?: number;
     cookieDomain?: string;
+    kind?: 'api_key';
+    key_fp?: string;
   },
 ): Promise<{ cookieHeader: string; sid: string; payload: SessionPayload }> {
-  if (!secret) throw new Error('SESSION_SECRET puuttuu');
+  if (!secret) throw new Error('SESSION_SECRET is not set');
   const sid = keepSid || base64urlEncode(randomBytes(16));
   const now = Math.floor(Date.now() / 1000);
   const orgList = (Array.isArray(orgs) && orgs.length) ? orgs : buildOrgList(sub, []);
@@ -116,6 +172,10 @@ export async function createSessionCookie(
     iat: now,
     exp,
   };
+  if (kind) {
+    payload.kind = kind;
+    payload.key_fp = key_fp;
+  }
   const payloadB64 = base64urlEncode(utf8ToBytes(JSON.stringify(payload)));
   const macBytes = await hmacSha256(secret, payloadB64);
   const value = `${payloadB64}.${base64urlEncode(macBytes)}`;
@@ -128,7 +188,9 @@ export function clearSessionCookieHeader(cookieDomain?: string): string {
   return buildCookieHeader(SESSION_COOKIE_NAME, '', 0, { cookieDomain });
 }
 
-export async function readSession(request: Request, secret: string): Promise<SessionPayload | null> {
+export async function readSession(
+  request: Request, secret: string, apiKeyCheck?: ApiKeySessionCheck,
+): Promise<SessionPayload | null> {
   if (!secret) return null;
   const cookieHeader = request.headers.get('Cookie') || '';
   const match = cookieHeader.match(
@@ -149,6 +211,13 @@ export async function readSession(request: Request, secret: string): Promise<Ses
   try { payload = JSON.parse(bytesToUtf8(base64urlDecode(payloadB64))); } catch { return null; }
   if (!payload || typeof payload.exp !== 'number') return null;
   if (payload.exp * 1000 < Date.now()) return null;
+  if (payload.kind !== undefined) {
+    if (payload.kind !== 'api_key') return null;
+    if (!apiKeyCheck || apiKeyCheck.oidcConfigured || !apiKeyCheck.queryApiKey) return null;
+    if (typeof payload.key_fp !== 'string') return null;
+    const expectedFp = await apiKeyFingerprint(secret, apiKeyCheck.queryApiKey);
+    if (!timingSafeEqual(expectedFp, payload.key_fp)) return null;
+  }
   if (!Array.isArray(payload.orgs)) {
     payload.orgs = buildOrgList(payload.sub, []);
     payload.active_org = payload.sub;

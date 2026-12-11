@@ -3,11 +3,11 @@
  * X-API-Key path that manages the global `allowed_origins` CORS list.
  */
 import type { Env } from './env';
-import { readSession } from './auth/session';
+import { readRequestSession } from './auth/session';
 import { isSameOrigin, canManage, activeOrgId } from './auth/middleware';
 import { dashboardOrigins } from './auth/routes';
 import {
-  listOwnedSites, claimSite, verifySite, removeSite,
+  listOwnedSites, listAllowlistedSites, claimSite, verifySite, removeSite,
   SiteConflictError, NoClaimError, VerificationError,
 } from './auth/sites-store';
 import { timingSafeEqual } from './auth/crypto';
@@ -54,13 +54,27 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   }
 
   // Session mode: org-scoped management of the active organization's sites.
-  const session = await readSession(request, env.SESSION_SECRET || '');
+  const session = await readRequestSession(request, env);
   if (!session) {
     const hint = isVerify
       ? 'Verifying a site claim needs a dashboard session. Sign in via /api/auth/login.'
       : 'Sign in via /api/auth/login or include X-API-Key.';
     return Response.json({ error: 'Unauthorized', hint }, { status: 401, headers: cors });
   }
+
+  // API-key session (self-hosted, no OIDC): belongs to no org. It sees every
+  // allowlisted site; the allowlist itself is managed with the X-API-Key API
+  // or ALLOWED_ORIGINS, not through DNS claims.
+  if (session.kind === 'api_key') {
+    if (request.method === 'GET' && !isVerify) {
+      return Response.json({ sites: await listAllowlistedSites(env) }, { headers: cors });
+    }
+    return Response.json({
+      error: 'Not available for API-key sessions',
+      hint: 'Add or remove sites through ALLOWED_ORIGINS in wrangler.toml, or POST/DELETE /admin/sites with the X-API-Key header and { "origin": "https://example.com" }.',
+    }, { status: 403, headers: cors });
+  }
+
   const orgId = activeOrgId(session);
   if (!orgId) return Response.json({ error: 'No active organization' }, { status: 403, headers: cors });
 
@@ -80,7 +94,7 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
       return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
     }
     if (!canManage(session)) {
-      return Response.json({ error: 'Rooli ei riitä tähän toimintoon' }, { status: 403, headers: cors });
+      return Response.json({ error: 'Insufficient role for this action' }, { status: 403, headers: cors });
     }
     const body = await request.json().catch(() => ({})) as { hostname?: string; origin?: string; label?: string };
     const hostname = normalizeHostname(body.hostname || body.origin);

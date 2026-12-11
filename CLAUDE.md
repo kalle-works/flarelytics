@@ -39,7 +39,9 @@ packages/
 | POST | `/admin/sites/verify` | Session (owner/admin) + same-origin | Verify a pending site claim via DNS TXT |
 | GET | `/api/auth/login` | None → redirects to OIDC | Start SSO login (PKCE) |
 | GET | `/api/auth/oidc/callback` | OIDC flow cookie | Finish login, set session cookie |
-| GET | `/api/auth/me` | Session cookie | Current user: orgs, active_org, role, sites |
+| GET | `/api/auth/methods` | None | Sign-in methods this deployment offers: `{ oidc, apiKey }` |
+| POST | `/api/auth/key-login` | Same-origin + `{ "key": QUERY_API_KEY }` | API-key sign-in, only when OIDC is not configured (404 otherwise) |
+| GET | `/api/auth/me` | Session cookie | Current user: kind, orgs, active_org, role, sites |
 | POST | `/api/auth/switch-org` | Session cookie + same-origin | Change active organization |
 | GET | `/api/auth/logout` | Session cookie | Clear session + OIDC end-session |
 
@@ -235,10 +237,18 @@ Modeled on helpparibotti's multi-org auth.
   owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
   IDOR-checked against the signed session's org list.
 - **Roles:** `owner`/`admin` manage sites; `member` is read-only.
+- **API-key sessions (self-hosted, no OIDC):** without `OIDC_ISSUER`/`OIDC_CLIENT_ID`
+  the dashboard shows an API-key form instead of the SSO button.
+  `POST /api/auth/key-login` checks the key against `QUERY_API_KEY` and issues
+  the same signed cookie with `kind: 'api_key'` and `key_fp` (first 16 hex of
+  HMAC(SESSION_SECRET, key)). Such a session has X-API-Key power: every
+  allowlisted site in `/api/auth/me`, any site on `/query`. It ends when
+  `QUERY_API_KEY` is rotated or OIDC gets configured, and is never refreshed
+  against OIDC. Needs `SESSION_SECRET` (503 with a hint otherwise).
 - **Back-compat:** `X-API-Key` remains a full-access programmatic key for
   `/query`, `/admin/sites` (legacy global `allowed_origins`), and server-side
-  `/track`. SSO is additive; unset OIDC vars → auth endpoints return 503 and the
-  worker runs on `X-API-Key` only.
+  `/track`. SSO is additive; unset OIDC vars → the SSO endpoints return 503 and
+  the dashboard signs in with the API key instead.
 - **Config:** `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URI`,
   `DASHBOARD_URL`, `COOKIE_DOMAIN`, `ADMIN_EMAILS` in `wrangler.toml`; secrets
   `SESSION_SECRET`, `OIDC_CLIENT_SECRET` via `wrangler secret put`.
