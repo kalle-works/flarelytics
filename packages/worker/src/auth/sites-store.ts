@@ -195,6 +195,12 @@ export async function verifySite(
   // Re-check ownership right before committing to narrow the claim race.
   const ownerNow = await siteOwner(kv, hostname);
   if (ownerNow && ownerNow !== orgId) throw new SiteConflictError(hostname);
+  // A concurrent verify by the same org got there first: the site is already
+  // ours, and its settings may already be in use, so keep them.
+  if (ownerNow === orgId) {
+    await kv.delete(claimKey(orgId, hostname));
+    return grantOwnedSite(kv, orgId, hostname, label);
+  }
 
   // A new owner starts without settings, whatever an earlier owner or the
   // X-API-Key path left behind.

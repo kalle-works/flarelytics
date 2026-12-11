@@ -157,6 +157,29 @@ describe('site settings lifecycle', () => {
   });
 });
 
+describe('verifySite racing a verify by the same org', () => {
+  it('keeps the settings when the org already became owner during verification', async () => {
+    const { kv, store } = mockKV();
+    const claim = await claimSite(kv, 'org-1', 'example.com') as PendingClaim;
+    // The first owner read sees no owner; a concurrent verify of the same org
+    // then commits ownership and sets a prefix before the re-check.
+    let ownerReads = 0;
+    const racing = {
+      ...kv, put: kv.put, delete: kv.delete,
+      get: async (k: string) => {
+        if (k === 'site_owner:example.com' && ++ownerReads === 2) {
+          store.set('site_owner:example.com', 'org-1');
+          store.set('site_settings:example.com', JSON.stringify({ article_prefix: '/a/' }));
+        }
+        return store.get(k) ?? null;
+      },
+    } as unknown as KVNamespace;
+    await verifySite(racing, 'org-1', 'example.com', undefined, dohWith(claim.verification.value));
+    expect(await getArticlePrefix(kv, 'example.com')).toBe('/a/');
+    expect(await siteOwner(kv, 'example.com')).toBe('org-1');
+  });
+});
+
 describe('listAllowlistedSites', () => {
   it('lists allowlisted origins as bare hostnames and leaves out loopback dev origins', async () => {
     const { kv } = mockKV();
