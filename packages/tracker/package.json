@@ -48,9 +48,10 @@
     "prepublishOnly": "npm run build && npm run size"
   },
   "devDependencies": {
+    "@types/node": "^25.9.13",
     "jsdom": "^26.0.0",
     "tsup": "^9.0.0",
-    "typescript": "^5.8.0",
+    "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   },
   "engines": {
