@@ -386,32 +386,34 @@ const toc = [
   </div>
 
 <script>
+    import { byId } from '../../lib/dom';
+
     const LS_KEY = 'flarelytics-playground';
 
     // Elements
-    const cfgUrl = document.getElementById('cfg-url');
-    const cfgKey = document.getElementById('cfg-key');
-    const btnSave = document.getElementById('btn-save');
-    const saveIndicator = document.getElementById('save-indicator');
-    const qQuery = document.getElementById('q-query');
-    const qPeriod = document.getElementById('q-period');
-    const qSite = document.getElementById('q-site');
-    const qPage = document.getElementById('q-page');
-    const qEvent = document.getElementById('q-event');
-    const optPageWrap = document.getElementById('opt-page-wrap');
-    const optEventWrap = document.getElementById('opt-event-wrap');
-    const generatedUrl = document.getElementById('generated-url');
-    const btnRun = document.getElementById('btn-run');
-    const stateLoading = document.getElementById('state-loading');
-    const stateError = document.getElementById('state-error');
-    const resultsArea = document.getElementById('results-area');
-    const curlOutput = document.getElementById('curl-output');
-    const jsonOutput = document.getElementById('json-output');
-    const responseStatus = document.getElementById('response-status');
-    const responseTime = document.getElementById('response-time');
-    const responseRows = document.getElementById('response-rows');
-    const copyCurl = document.getElementById('copy-curl');
-    const copyJson = document.getElementById('copy-json');
+    const cfgUrl = byId<HTMLInputElement>('cfg-url');
+    const cfgKey = byId<HTMLInputElement>('cfg-key');
+    const btnSave = byId<HTMLButtonElement>('btn-save');
+    const saveIndicator = byId<HTMLElement>('save-indicator');
+    const qQuery = byId<HTMLSelectElement>('q-query');
+    const qPeriod = byId<HTMLSelectElement>('q-period');
+    const qSite = byId<HTMLInputElement>('q-site');
+    const qPage = byId<HTMLInputElement>('q-page');
+    const qEvent = byId<HTMLInputElement>('q-event');
+    const optPageWrap = byId<HTMLElement>('opt-page-wrap');
+    const optEventWrap = byId<HTMLElement>('opt-event-wrap');
+    const generatedUrl = byId<HTMLElement>('generated-url');
+    const btnRun = byId<HTMLButtonElement>('btn-run');
+    const stateLoading = byId<HTMLElement>('state-loading');
+    const stateError = byId<HTMLElement>('state-error');
+    const resultsArea = byId<HTMLElement>('results-area');
+    const curlOutput = byId<HTMLElement>('curl-output');
+    const jsonOutput = byId<HTMLElement>('json-output');
+    const responseStatus = byId<HTMLElement>('response-status');
+    const responseTime = byId<HTMLElement>('response-time');
+    const responseRows = byId<HTMLElement>('response-rows');
+    const copyCurl = byId<HTMLButtonElement>('copy-curl');
+    const copyJson = byId<HTMLButtonElement>('copy-json');
 
     // Load saved config
     try {
@@ -451,7 +453,7 @@ const toc = [
       return url;
     }
 
-    function buildCurl(url, key) {
+    function buildCurl(url: string, key?: string) {
       const k = key || '$KEY';
       return `curl -H "X-API-Key: ${k}" \\\n  "${url}"`;
     }
@@ -472,19 +474,20 @@ const toc = [
 
     // Syntax highlight JSON in one pass, so markup added for one token is never re-matched by another
     const JSON_TOKEN = /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)/g;
-    const escapeHtml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    function highlightJson(obj) {
+    const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    function highlightJson(obj: unknown) {
       const raw = JSON.stringify(obj, null, 2);
       let html = '';
       let last = 0;
       for (const m of raw.matchAll(JSON_TOKEN)) {
-        html += escapeHtml(raw.slice(last, m.index));
+        const at = m.index ?? 0;
+        html += escapeHtml(raw.slice(last, at));
         if (m[1] !== undefined) {
           html += `<span class="${m[2] ? 'code-key' : 'code-string'}">${escapeHtml(m[1])}</span>${m[2] ?? ''}`;
         } else {
           html += `<span class="code-num">${m[3]}</span>`;
         }
-        last = m.index + m[0].length;
+        last = at + m[0].length;
       }
       return html + escapeHtml(raw.slice(last));
     }
@@ -535,12 +538,12 @@ const toc = [
             : `HTTP ${res.status}: request failed`;
         }
       } catch (err) {
-        const elapsed = Date.now() - start;
+        const message = err instanceof Error ? err.message : String(err);
         stateLoading.classList.remove('visible');
         stateError.classList.add('visible');
-        stateError.textContent = err.message.includes('fetch')
-          ? `Network error — check your worker URL and that CORS allows this origin. (${err.message})`
-          : err.message;
+        stateError.textContent = message.includes('fetch')
+          ? `Network error — check your worker URL and that CORS allows this origin. (${message})`
+          : message;
       } finally {
         btnRun.disabled = false;
         btnRun.textContent = 'Run Query';
@@ -548,31 +551,31 @@ const toc = [
     });
 
     // Copy buttons
-    function copyText(text, btn) {
+    function copyText(text: string, btn: HTMLElement) {
       navigator.clipboard.writeText(text).then(() => {
         const orig = btn.textContent;
         btn.textContent = 'copied';
         setTimeout(() => { btn.textContent = orig; }, 1500);
       });
     }
-    copyCurl.addEventListener('click', () => copyText(curlOutput.textContent, copyCurl));
+    copyCurl.addEventListener('click', () => copyText(curlOutput.textContent ?? '', copyCurl));
     copyJson.addEventListener('click', () => copyText(lastJson, copyJson));
 
     // Quick examples
-    const examples = {
+    const examples: Record<string, { query: string; period: string }> = {
       'top-pages-7d': { query: 'top-pages', period: '7d' },
       'daily-visitors-30d': { query: 'daily-unique-visitors', period: '30d' },
       'bot-hits': { query: 'bot-hits', period: '30d' },
     };
 
-    document.querySelectorAll('[data-example]').forEach((card) => {
+    document.querySelectorAll<HTMLElement>('[data-example]').forEach((card) => {
       card.addEventListener('click', () => {
-        const ex = examples[card.dataset.example];
+        const ex = examples[card.dataset.example ?? ''];
         if (!ex) return;
         qQuery.value = ex.query;
         qPeriod.value = ex.period;
         updateOptionalFields();
-        qQuery.closest('.query-builder').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        qQuery.closest('.query-builder')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
     });
   </script>

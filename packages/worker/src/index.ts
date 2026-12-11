@@ -29,6 +29,9 @@ import type { Env } from './env';
 import { corsHeaders, dataCorsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
 import { bareHostname } from './hostname';
+// Named import: esbuild then bundles only the version string, not the
+// whole manifest.
+import { version as VERSION } from '../package.json';
 import { deviceType, browserName, osName } from './ua';
 import { handleTrack, isBot, RESERVED_EVENTS } from './track';
 import { handleAdminSites } from './admin';
@@ -39,7 +42,7 @@ import { QUERY_TEMPLATES, PERIOD_MAP, INVALID_PERIOD_HINT, FILTER_BLOB, parseFil
 // Re-exported so existing imports of these helpers from './index' keep working.
 export { parseFilters, deviceType, browserName, osName, isBot, QUERY_TEMPLATES, PERIOD_MAP };
 
-const VERSION = '0.2.0';
+// Single source of truth is the worker's package.json, which release-please bumps.
 
 /**
  * Authorize a /query request. Returns null when allowed, or an error Response.

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "171f6632ce1d270123ad4934e7cae9a50cfe8347",
+  "separate-pull-requests": true,
+  "include-component-in-tag": true,
+  "packages": {
+    "packages/tracker": {
+      "release-type": "node",
+      "component": "tracker",
+      "package-name": "@flarelytics/tracker",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "/package-lock.json",
+          "jsonpath": "$.packages['packages/tracker'].version"
+        }
+      ]
+    },
+    "packages/create-flarelytics": {
+      "release-type": "node",
+      "component": "create-flarelytics",
+      "package-name": "create-flarelytics",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "/package-lock.json",
+          "jsonpath": "$.packages['packages/create-flarelytics'].version"
+        }
+      ]
+    },
+    "packages/worker": {
+      "release-type": "node",
+      "component": "worker",
+      "package-name": "@flarelytics/worker",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "/package-lock.json",
+          "jsonpath": "$.packages['packages/worker'].version"
+        }
+      ]
+    }
+  }
+}

@@ -127,15 +127,22 @@ import Base from '../layouts/Base.astro';
   </div>
 
   <script>
+    import { byId } from '../lib/dom';
     import { deviceRowHtml, fmt, tableRowsHtml } from '../lib/stats-rows';
+
+    interface DailyView { date?: string; views: number }
+    interface DeviceCount { device?: string; views?: number }
     const API = 'https://analytics.flarelytics.dev/public-stats?site=flarelytics.dev';
     const ACCENT = '#dc6b14';
 
 
-    function clearSkel(el) { el.classList.remove('skeleton'); el.style.height = ''; el.style.width = ''; }
+    // Latest daily series, kept so the resize handler can redraw the chart.
+    let dailyViews: DailyView[] = [];
 
-    function renderChart(daily) {
-      const svg = document.getElementById('traffic-chart');
+    function clearSkel(el: HTMLElement) { el.classList.remove('skeleton'); el.style.height = ''; el.style.width = ''; }
+
+    function renderChart(daily: DailyView[]) {
+      const svg = byId<SVGSVGElement>('traffic-chart');
       const W = svg.clientWidth || 800, H = 140;
       const P = { t: 8, r: 8, b: 28, l: 36 };
       const cW = W - P.l - P.r, cH = H - P.t - P.b;
@@ -163,17 +170,17 @@ import Base from '../layouts/Base.astro';
       svg.innerHTML = h;
     }
 
-    function renderTable(id, rows, k1, k2) {
-      const tb = document.getElementById(id);
+    function renderTable(id: string, rows: Record<string, unknown>[] | undefined, k1: string, k2: string) {
+      const tb = byId(id);
       if (!rows || !rows.length) { tb.innerHTML = '<tr><td colspan="2" style="font-family:monospace;font-size:12px;color:#78716c">No data</td></tr>'; return; }
       tb.innerHTML = tableRowsHtml(rows, k1, k2);
     }
 
-    function renderDevices(devs) {
-      const el = document.getElementById('devices-bars');
+    function renderDevices(devs: DeviceCount[]) {
+      const el = byId('devices-bars');
       if (!devs || !devs.length) { el.innerHTML = '<p style="font-family:monospace;font-size:12px;color:#78716c">No data</p>'; return; }
       // Merge empty device labels into "unknown"
-      const merged = [];
+      const merged: { device: string; views: number }[] = [];
       devs.forEach(d => {
         const name = (d.device || '').trim() || 'unknown';
         const existing = merged.find(m => m.device === name);
@@ -182,7 +189,7 @@ import Base from '../layouts/Base.astro';
       });
       const total = merged.reduce((s, d) => s + d.views, 0) || 1;
       const order = ['desktop', 'mobile', 'tablet', 'unknown'];
-      const sorted = order.map(n => merged.find(d => d.device === n)).filter(Boolean);
+      const sorted = order.map(n => merged.find(d => d.device === n)).filter((d): d is { device: string; views: number } => d !== undefined);
       el.innerHTML = sorted.map(d => {
         const pct = Math.round((d.views / total) * 100);
         return deviceRowHtml(d.device, pct);
@@ -194,12 +201,12 @@ import Base from '../layouts/Base.astro';
         const res = await fetch(API, { signal: AbortSignal.timeout(10000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const { stats: s } = await res.json();
-        window.__flarelyticsDaily = s.dailyViews || [];
-        ['kpi-pageviews','kpi-visitors','kpi-bots','kpi-pages'].forEach(id => clearSkel(document.getElementById(id)));
-        document.getElementById('kpi-pageviews').textContent = fmt(s.pageviews);
-        document.getElementById('kpi-visitors').textContent = fmt(s.visitors);
-        document.getElementById('kpi-bots').textContent = fmt(s.botHitsTotal);
-        document.getElementById('kpi-pages').textContent = fmt(s.topPages ? s.topPages.length : 0);
+        dailyViews = s.dailyViews || [];
+        ['kpi-pageviews','kpi-visitors','kpi-bots','kpi-pages'].forEach(id => clearSkel(byId(id)));
+        byId('kpi-pageviews').textContent = fmt(s.pageviews);
+        byId('kpi-visitors').textContent = fmt(s.visitors);
+        byId('kpi-bots').textContent = fmt(s.botHitsTotal);
+        byId('kpi-pages').textContent = fmt(s.topPages ? s.topPages.length : 0);
         renderChart(s.dailyViews || []);
         renderTable('tbody-pages', s.topPages, 'path', 'views');
         renderTable('tbody-referrers', s.referrers, 'referrer', 'visits');
@@ -207,14 +214,21 @@ import Base from '../layouts/Base.astro';
         renderDevices(s.devices || []);
       } catch(e) {
         console.error('Stats fetch failed:', e);
-        document.getElementById('error-banner').style.display = 'block';
-        ['kpi-pageviews','kpi-visitors','kpi-bots','kpi-pages'].forEach(id => { const el = document.getElementById(id); clearSkel(el); el.textContent = '—'; });
-        ['tbody-pages','tbody-referrers','tbody-countries'].forEach(id => { document.getElementById(id).innerHTML = '<tr><td colspan="2" style="font-family:monospace;font-size:12px;color:#78716c">Unavailable</td></tr>'; });
-        document.getElementById('devices-bars').innerHTML = '<p style="font-family:monospace;font-size:12px;color:#78716c">Unavailable</p>';
+        byId('error-banner').style.display = 'block';
+        ['kpi-pageviews','kpi-visitors','kpi-bots','kpi-pages'].forEach(id => { const el = byId(id); clearSkel(el); el.textContent = '—'; });
+        ['tbody-pages','tbody-referrers','tbody-countries'].forEach(id => { byId(id).innerHTML = '<tr><td colspan="2" style="font-family:monospace;font-size:12px;color:#78716c">Unavailable</td></tr>'; });
+        byId('devices-bars').innerHTML = '<p style="font-family:monospace;font-size:12px;color:#78716c">Unavailable</p>';
       }
     }
 
     document.addEventListener('DOMContentLoaded', loadStats);
-    let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { const k = document.getElementById('kpi-pageviews'); if (k && !k.classList.contains('skeleton') && k.textContent !== '—') renderChart(window.__flarelyticsDaily || []); }, 200); });
+    let rt: ReturnType<typeof setTimeout> | undefined;
+    window.addEventListener('resize', () => {
+      clearTimeout(rt);
+      rt = setTimeout(() => {
+        const k = document.getElementById('kpi-pageviews');
+        if (k && !k.classList.contains('skeleton') && k.textContent !== '—') renderChart(dailyViews);
+      }, 200);
+    });
   </script>
 </Base>
