@@ -264,6 +264,11 @@ Modeled on helpparibotti's multi-org auth.
   characters, and logs failed attempts without the key. The dashboard only
   offers the key form for the worker it was built for, never for a
   `?worker=` override.
+- **`?worker=` override:** dashboard pages (index, loop, public) use the
+  build-time worker (`PUBLIC_API_BASE`). Production builds accept `?worker=`
+  only for a loopback origin (localhost, 127.0.0.1, [::1], any port); dev
+  builds accept any http(s) origin. Otherwise a link to the hosted dashboard
+  could point its SSO button and queries at another origin.
 - **Site settings lifecycle:** `site_settings:<host>` is cleared when the
   owning org removes the site, when a new org verifies the hostname, and when
   the X-API-Key path removes the site's last allowlisted origin.

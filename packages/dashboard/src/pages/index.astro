@@ -4,7 +4,8 @@ import Logo from '../components/Logo.astro';
 
 // API base for the analytics worker. Defaults to the production worker domain;
 // override at build time with PUBLIC_API_BASE (e.g. http://localhost:8787 for
-// local dev). A `?worker=` query param can also override at runtime.
+// local dev). A `?worker=` query param overrides it at runtime only in dev
+// builds, or for a loopback worker (see resolveWorkerOrigin).
 const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev';
 ---
 
@@ -520,11 +521,12 @@ import { addSiteBody, siteLabelsSupported } from '../lib/sites';
 
 function $(id) { return document.getElementById(id); }
 
-// Single analytics worker. `?worker=` overrides for local dev / self-hosting.
-var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '');
+// Single analytics worker: the build-time one, or a `?worker=` override that
+// resolveWorkerOrigin allows (any origin in dev builds, loopback otherwise).
+var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '', import.meta.env.DEV);
 // The API key is only ever sent to the worker this build points at, never to
 // a `?worker=` override (see canUseKeySignIn).
-var KEY_SIGN_IN_ALLOWED = canUseKeySignIn(WORKER, resolveWorkerOrigin(null, window.FLARELYTICS_API_BASE || ''));
+var KEY_SIGN_IN_ALLOWED = canUseKeySignIn(WORKER, resolveWorkerOrigin(null, window.FLARELYTICS_API_BASE || '', false));
 var initialUrlState = parseUrlState(location.search);
 var site = '';
 var period = initialUrlState.period || '7d';

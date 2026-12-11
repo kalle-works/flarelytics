@@ -23,9 +23,9 @@ export function signInView(methods: LoginMethods | null, keySignInAllowed: boole
 }
 
 // The key form only talks to the worker this dashboard was built for
-// (PUBLIC_API_BASE). A `?worker=` override can name any origin, and a link
-// carrying one would otherwise make the real dashboard collect the key for
-// that origin.
+// (PUBLIC_API_BASE). A `?worker=` override (any origin in dev builds, a
+// loopback one in production) must never receive the key: a link carrying
+// one would otherwise make the real dashboard collect the key for it.
 export function canUseKeySignIn(workerOrigin: string, builtInWorkerOrigin: string): boolean {
   const origin = (v: string) => {
     try { return new URL(v).origin; } catch { return null; }
