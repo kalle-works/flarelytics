@@ -38,7 +38,7 @@ On your disk, a project directory with:
 - `wrangler.toml`, with the same bindings as the worker's `wrangler.toml.example`
 - `worker/index.js`, the prebuilt worker, deployed as is (`no_bundle = true`)
 
-The secrets go up in the same deploy as the code, and the CLI then checks `GET /health`. At the end it prints the tracker snippet and the API key. The key is shown only this once.
+The CLI uploads the secrets in the same deploy as the code, then checks `GET /health`. At the end it prints the tracker snippet and the API key. This is the only time the key is shown.
 
 SSO is not configured. A self-hosted worker uses the API key (`X-API-Key`).
 
@@ -50,7 +50,7 @@ Run the CLI again with a newer version, pointing at the same directory:
 npm create flarelytics@latest my-analytics
 ```
 
-It swaps in the new `worker/index.js`, rebuilds `wrangler.toml` from the new template and deploys. It keeps your worker name, account, dataset, origins, KV namespace, routes and extra vars. Existing secrets, including your API key, are left alone. Only secrets that a newer worker needs and your worker lacks get added.
+It swaps in the new `worker/index.js`, rebuilds `wrangler.toml` from the new template and deploys. It keeps your worker name, account, dataset, origins, KV namespace, routes and extra vars. Existing secrets, including your API key, are left alone. The CLI only adds secrets that the new worker needs and your worker doesn't have yet.
 
 To change the allowed origins, edit `ALLOWED_ORIGINS` in `wrangler.toml` and re-run, or run `npx wrangler deploy` in the directory.
 
