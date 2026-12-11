@@ -173,7 +173,7 @@ KV_ID="$(printf '%s' "$KV_LIST" | KV_TITLE="$KV_TITLE" node -e '
 if [[ -n "$KV_ID" ]]; then
   echo "  Reusing existing namespace $KV_TITLE ($KV_ID)."
 else
-  KV_OUTPUT="$(npx wrangler kv namespace create SITE_CONFIG)"
+  KV_OUTPUT="$(npx wrangler kv namespace create "$KV_TITLE")"
   echo "$KV_OUTPUT"
   # Wrangler prints the binding snippet with `id = "<32 hex chars>"` (or the JSON
   # form `"id": "..."`); match the id field so an account id elsewhere in the
