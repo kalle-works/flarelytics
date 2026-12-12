@@ -79,7 +79,7 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
     if (!['POST', 'DELETE', 'PATCH'].includes(request.method)) {
       return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
     }
-    if (!isSameOrigin(request, dashboardOrigins(env))) {
+    if (!isSameOrigin(request, dashboardOrigins(request, env))) {
       return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
     }
     if (request.method === 'PATCH') {
@@ -105,7 +105,7 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
   // Per-site settings: owner/admin of the org that owns the site, or a
   // superadmin for any site. Same CSRF guard as the other mutations.
   if (request.method === 'PATCH') {
-    if (!isSameOrigin(request, dashboardOrigins(env))) {
+    if (!isSameOrigin(request, dashboardOrigins(request, env))) {
       return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
     }
     const superadmin = isAdminEmail(env.ADMIN_EMAILS, session.email);
@@ -122,7 +122,7 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
 
   // Mutations require owner/admin role + a same-origin request (CSRF defense).
   if (request.method === 'POST' || request.method === 'DELETE') {
-    if (!isSameOrigin(request, dashboardOrigins(env))) {
+    if (!isSameOrigin(request, dashboardOrigins(request, env))) {
       return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
     }
     if (!canManage(session)) {

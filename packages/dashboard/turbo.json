@@ -1,0 +1,11 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    // The worker URL is baked into the build: a cached build for another
+    // worker must never be restored.
+    "build": {
+      "env": ["PUBLIC_API_BASE"]
+    }
+  }
+}

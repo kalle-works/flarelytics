@@ -14,7 +14,7 @@ import {
   secretsToUpload,
 } from './deploy.js';
 import { ExitGuard } from './exit-guard.js';
-import { type Question, keyDisplay, planRun } from './plan.js';
+import { type Question, keyDisplay, planRun, splitDashboardWarning } from './plan.js';
 import { deployedWorkerVersion, inspectProjectDir } from './project.js';
 import { CANCEL, type Cancel, type Ui, clackUi } from './ui.js';
 import { parseApiToken, parseDatasetName, parseOrigins, parseWorkerName, type Parsed } from './validation.js';
@@ -32,13 +32,14 @@ const MIN_NODE_MAJOR = 22;
 
 export const HELP = `
   ${pc.bold('create-flarelytics')} deploys a self-hosted Flarelytics worker to your Cloudflare account.
+  The worker also serves the dashboard, so both live at one URL.
 
   ${pc.dim('Usage:')}
     npm create flarelytics@latest [project-directory]
     npx create-flarelytics@latest [project-directory]
 
-  Run it again in an existing project directory to update the worker to the
-  version this CLI ships. Secrets and the API key are kept.
+  Run it again in an existing project directory to update the worker and the
+  dashboard to the version this CLI ships. Secrets and the API key are kept.
 
   ${pc.dim('Prerequisites:')}
     Node.js ${MIN_NODE_MAJOR}+, a Cloudflare account, and a Cloudflare API token with
@@ -52,6 +53,8 @@ export const HELP = `
 
 export interface CliFiles {
   workerBundle: string;
+  /** The prebuilt same-origin dashboard (dist/dashboard/). */
+  dashboardAssets: string;
   exampleToml: string;
   workerMeta: string;
   packageJson: string;
@@ -71,9 +74,10 @@ export interface CliDeps {
   print: (text: string) => void;
 }
 
-// dist/index.js sits next to dist/worker/ and one level below package.json.
+// dist/index.js sits next to dist/worker/ and dist/dashboard/, one level below package.json.
 const defaultFiles = (): CliFiles => ({
   workerBundle: fileURLToPath(new URL('./worker/index.js', import.meta.url)),
+  dashboardAssets: fileURLToPath(new URL('./dashboard', import.meta.url)),
   exampleToml: fileURLToPath(new URL('./worker/wrangler.toml.example', import.meta.url)),
   workerMeta: fileURLToPath(new URL('./worker/meta.json', import.meta.url)),
   packageJson: fileURLToPath(new URL('../package.json', import.meta.url)),
@@ -203,6 +207,9 @@ class Setup {
     if (!existsSync(deps.files.workerBundle) || !existsSync(deps.files.exampleToml) || !meta?.workerVersion) {
       this.fail('The prebuilt worker is missing from this package (dist/worker/). Reinstall create-flarelytics, or run `npm run build` in a checkout.');
     }
+    if (!existsSync(join(deps.files.dashboardAssets, 'index.html'))) {
+      this.fail('The prebuilt dashboard is missing from this package (dist/dashboard/). Reinstall create-flarelytics, or run `npm run build` in a checkout.');
+    }
     const bundledVersion = meta.workerVersion;
     const base = parseBaseConfig(await readFile(deps.files.exampleToml, 'utf-8'));
 
@@ -239,7 +246,9 @@ class Setup {
       existingSecrets,
       bundledVersion,
       deployedVersion: state.kind === 'update' ? await deployedWorkerVersion(state.record, deps.fetch) : undefined,
+      existingVars: Object.keys(settings.extraVars ?? {}),
     });
+    if (plan.ignoredSplitDashboardVars.length > 0) ui.warn(splitDashboardWarning(plan.ignoredSplitDashboardVars));
 
     const skip: string[] = [];
     for (const question of plan.questions) {
@@ -265,7 +274,7 @@ class Setup {
       const kvTitles = kvBindings(base).map((b) => kvNamespaceTitle(settings.workerName, b));
       ui.note(
         [
-          `Worker            ${settings.workerName} (worker ${bundledVersion})`,
+          `Worker            ${settings.workerName} (worker ${bundledVersion}, serves the dashboard)`,
           `KV namespaces     ${kvTitles.join(', ')} (created unless they exist)`,
           `Analytics Engine  ${settings.datasetName} + ${base.analytics_engine_datasets.length - 1} pilot datasets (created on first write)`,
           `Secrets           ${Object.keys(secrets).join(', ') || 'none'}`,
@@ -287,6 +296,7 @@ class Setup {
         sleep: deps.sleep,
         workerBundle: deps.files.workerBundle,
         workerVersion: bundledVersion,
+        dashboardAssets: deps.files.dashboardAssets,
         guard,
         onStep: (message) => ui.step(message),
       },
@@ -328,6 +338,7 @@ class Setup {
         ? 'Set by an earlier run that stopped before showing it. Save it now: it is not shown again.'
         : 'Save it now: it is not stored anywhere and is not shown again.';
     const lines = [
+      `${pc.bold('Dashboard')}   ${workerUrl}/  ${pc.dim('(sign in with the API key)')}`,
       `${pc.bold('Worker URL')}  ${workerUrl}`,
       apiKey
         ? `${pc.bold('API key')}     ${apiKey}\n            ${pc.yellow(keyNote)}`

@@ -9,7 +9,7 @@
  */
 
 import { refreshTokens, fetchUserinfo } from './oidc';
-import { createSessionCookie, buildOrgList } from './session';
+import { createSessionCookie, buildOrgList, sessionCookieOptions } from './session';
 import type { SessionPayload } from './session';
 
 // How stale orgs/roles may be before a silent refresh. 15 min narrows the
@@ -28,6 +28,7 @@ export interface RefreshEnv {
   OIDC_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   COOKIE_DOMAIN?: string;
+  DASHBOARD_ORIGIN_MODE?: string;
 }
 
 /** Store the session's refresh token in KV keyed by sid. */
@@ -112,7 +113,7 @@ export async function maybeRefreshSession(
     email: session.email, name: session.name, picture: session.picture,
     sub: session.sub, orgs, active_org: session.active_org,
     sid: session.sid, exp: session.exp, orgs_refreshed_at: now, secret,
-    cookieDomain: env.COOKIE_DOMAIN,
+    ...sessionCookieOptions(env),
   });
   return { session: payload, cookieHeader };
 }

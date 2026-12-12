@@ -2,7 +2,8 @@
 import Layout from '../layouts/Layout.astro';
 import Logo from '../components/Logo.astro';
 
-const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev';
+// The worker this dashboard was built for; see index.astro.
+const apiBase = __FLARELYTICS_WORKER__;
 ---
 
 <Layout title="Distribution Loop — Flarelytics">
@@ -113,12 +114,12 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   import { fetchJson, buildQueryUrl, AuthError } from '../lib/api';
   import { createDisclosure } from '../lib/disclosure';
   import { parseUrlState, withUrlState, nearestPeriod, VALID_PERIODS } from '../lib/url-state';
-  import { resolveWorkerOrigin } from '../lib/worker-origin';
+  import { resolveWorkerOrigin, builtInWorkerOrigin } from '../lib/worker-origin';
 
   function $(id) { return document.getElementById(id); }
 
   var LOOP_PERIODS = ['7d', '14d', '30d'];
-  var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '', import.meta.env.DEV);
+  var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), builtInWorkerOrigin(window.FLARELYTICS_API_BASE || '', location.origin), import.meta.env.DEV);
   var urlState = parseUrlState(location.search, LOOP_PERIODS);
   var sites = [];
   var current = 0;

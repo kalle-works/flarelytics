@@ -36,7 +36,7 @@ bash packages/worker/setup.sh
 
 `setup.sh` installs dependencies, builds the CLI and runs it. The deploy project goes to `packages/worker/self-host` (gitignored), and running the script again updates the worker.
 
-The CLI asks for the Cloudflare account, worker name, dataset name, your site origins and the API token. It then creates the KV namespace, sets the secrets (`QUERY_API_KEY`, `VISITOR_SALT` and `SESSION_SECRET` are generated), deploys, checks `/health` and prints the tracker snippet and your API key once. Save the key. See [packages/create-flarelytics](packages/create-flarelytics/README.md) for details and updating.
+The CLI asks for the Cloudflare account, worker name, dataset name, your site origins and the API token. It then creates the KV namespace, sets the secrets (`QUERY_API_KEY`, `VISITOR_SALT` and `SESSION_SECRET` are generated), deploys the worker with the dashboard, checks `/health` and prints the dashboard URL, the tracker snippet and your API key once. Save the key. See [packages/create-flarelytics](packages/create-flarelytics/README.md) for details and updating.
 
 <details>
 <summary>Deploy by hand with wrangler</summary>
@@ -101,9 +101,13 @@ curl -H "X-API-Key: your-api-key" \
 # { "data": [{ "date": "2026-04-12", "views": 1 }] }
 ```
 
-### 4. Deploy the dashboard
+### 4. Open the dashboard
 
-The dashboard is a static site built for one worker. `create-flarelytics` and `setup.sh` deploy only the worker, so you deploy the dashboard yourself and tell the worker where it lives.
+If you used `create-flarelytics` or `setup.sh`, the dashboard is already deployed: the worker serves it at its own URL. Open `https://<your-worker>.workers.dev/` and sign in with your API key. The dashboard and the API share one origin, so sign-in works on the plain `workers.dev` URL in every browser. You don't need a custom domain or any cookie settings.
+
+#### Hosting the dashboard on its own domain
+
+If you deployed the worker by hand, or want the dashboard on a separate domain, build it for your worker and deploy it to Cloudflare Pages.
 
 **Plan the domains first.** The dashboard signs in with a session cookie that the worker sets. If the dashboard and the worker are on different sites (`*.pages.dev` and `*.workers.dev` are), Safari and Chrome with third-party cookies blocked drop the cookie and sign-in fails. Put both on subdomains of one domain you control, for example `app.yoursite.com` (dashboard) and `api.yoursite.com` (worker).
 
@@ -123,7 +127,7 @@ The dashboard is a static site built for one worker. `create-flarelytics` and `s
    COOKIE_DOMAIN = "yoursite.com"               # shared parent domain
    ```
 
-   With the CLI, edit the `wrangler.toml` in your project directory and run the CLI again, or run `npx wrangler deploy` in that directory. `SESSION_SECRET` is already set if the CLI deployed the worker. Without `DASHBOARD_URL`, sign-in answers 503.
+   Without `DASHBOARD_URL`, sign-in answers 503.
 
 3. Build the dashboard against the worker and deploy it to Cloudflare Pages:
 
@@ -135,7 +139,11 @@ The dashboard is a static site built for one worker. `create-flarelytics` and `s
 
    Then add `app.yoursite.com` as a custom domain of that Pages project.
 
-`PUBLIC_API_BASE` is fixed at build time. On a production build, `?worker=` only accepts a loopback worker (`http://localhost:8787`), so a link can't point your dashboard at someone else's worker.
+To serve the dashboard from a worker you deployed by hand, build it with `PUBLIC_API_BASE=same-origin`, point `[assets] directory` in the worker's `wrangler.toml` at the build output, and set `DASHBOARD_ORIGIN_MODE = "same-origin"` under `[vars]`.
+
+Same-origin mode trusts the whole origin the request came to, so the worker's hostname must be used only by this worker: the `workers.dev` URL, or a route with `custom_domain = true`. Never use a route pattern on a zone you also serve pages from, such as `yoursite.com/api/*`: every page on that origin would then be trusted for key sign-in and admin changes. The worker trusts its own origin only over `https`, or `http` on `localhost`, `127.0.0.1` and `[::1]` for `wrangler dev`.
+
+`PUBLIC_API_BASE` is fixed at build time, and the build fails without it. On a production build, `?worker=` only accepts a loopback worker (`http://localhost:8787`), so a link can't point your dashboard at someone else's worker.
 
 **Sign in with your API key.** When the worker has no `OIDC_*` variables, the dashboard shows an API-key form. The key is your `QUERY_API_KEY`. The worker checks it and sets a signed session cookie, so the browser never stores the key. Rotating `QUERY_API_KEY` signs out every API-key session. Signed in this way you can add and remove sites from the dashboard; they go into the worker's `/track` allowlist.
 
@@ -417,7 +425,7 @@ Use the bare hostname, without `www.`: events from `www.example.com` are stored 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/auth/methods` | `{ "oidc": boolean, "apiKey": boolean }`: which sign-in the dashboard shows |
-| `POST /api/auth/key-login` | `{ "key": "<QUERY_API_KEY>" }` sets the session cookie. 404 when OIDC is configured; 503 without `SESSION_SECRET` or a valid `DASHBOARD_URL`; 401 for a wrong key |
+| `POST /api/auth/key-login` | `{ "key": "<QUERY_API_KEY>" }` sets the session cookie. 404 when OIDC is configured; 503 without `SESSION_SECRET`, or without a valid `DASHBOARD_URL` when the worker doesn't serve the dashboard itself (`DASHBOARD_ORIGIN_MODE = "same-origin"`); 401 for a wrong key |
 | `GET /api/auth/login`, `/api/auth/oidc/callback` | SSO login (PKCE) |
 | `GET /api/auth/me` | Current user, organizations, active organization, sites |
 | `POST /api/auth/switch-org` | Change the active organization |
@@ -583,10 +591,10 @@ The dashboard has a site switcher dropdown for switching between configured site
 
 ### Dashboard sign-in fails
 
-- `503` with "DASHBOARD_URL is not set or invalid": set `DASHBOARD_URL` to the dashboard's http(s) URL in `wrangler.toml` and deploy.
+- `503` with "DASHBOARD_URL is not set or invalid": set `DASHBOARD_URL` to the dashboard's http(s) URL in `wrangler.toml` and deploy. If the worker serves the dashboard itself, set `DASHBOARD_ORIGIN_MODE = "same-origin"` instead (only on a hostname used by this worker alone, never a zone route like `yoursite.com/api/*`).
 - `503` with "SESSION_SECRET is not set": run `npx wrangler secret put SESSION_SECRET` with a random value of 32 or more characters.
 - "The browser did not keep the cookie": the dashboard and the worker are on different sites. Put both under one domain and set `COOKIE_DOMAIN`.
-- The form never appears or talks to the wrong worker: the dashboard was built without `PUBLIC_API_BASE`.
+- The dashboard talks to the wrong worker: rebuild it with `PUBLIC_API_BASE` set to your worker's URL.
 
 ### "Unauthorized" on query endpoint
 

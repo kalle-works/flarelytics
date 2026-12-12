@@ -2,11 +2,12 @@
 import Layout from '../layouts/Layout.astro';
 import Logo from '../components/Logo.astro';
 
-// API base for the analytics worker. Defaults to the production worker domain;
-// override at build time with PUBLIC_API_BASE (e.g. http://localhost:8787 for
-// local dev). A `?worker=` query param overrides it at runtime only in dev
-// builds, or for a loopback worker (see resolveWorkerOrigin).
-const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev';
+// The analytics worker, set at build time with PUBLIC_API_BASE: its URL, or
+// "same-origin" when the worker serves this dashboard (astro.config.mjs;
+// `astro build` fails without it, the dev server defaults to
+// http://localhost:8787). A `?worker=` query param overrides it at runtime
+// only in dev builds, or for a loopback worker (see resolveWorkerOrigin).
+const apiBase = __FLARELYTICS_WORKER__;
 ---
 
 <Layout title="Flarelytics Dashboard">
@@ -490,7 +491,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
 // @ts-nocheck
 import Chart from 'chart.js/auto';
 import { esc } from '../lib/escape';
-import { resolveWorkerOrigin } from '../lib/worker-origin';
+import { resolveWorkerOrigin, builtInWorkerOrigin } from '../lib/worker-origin';
 import { tableToCsv, sectionsToCsv, exportContextRow, exportFileStem } from '../lib/csv';
 import { num, fmtCurrency, fmtPercentChange, fmtRatio, chartDateLabel } from '../lib/format';
 import { fetchJson, buildQueryUrl, AuthError } from '../lib/api';
@@ -523,10 +524,12 @@ function $(id) { return document.getElementById(id); }
 
 // Single analytics worker: the build-time one, or a `?worker=` override that
 // resolveWorkerOrigin allows (any origin in dev builds, loopback otherwise).
-var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '', import.meta.env.DEV);
-// The API key is only ever sent to the worker this build points at, never to
-// a `?worker=` override (see canUseKeySignIn).
-var KEY_SIGN_IN_ALLOWED = canUseKeySignIn(WORKER, resolveWorkerOrigin(null, window.FLARELYTICS_API_BASE || '', false));
+var BUILT_IN_WORKER = builtInWorkerOrigin(window.FLARELYTICS_API_BASE || '', location.origin);
+var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), BUILT_IN_WORKER, import.meta.env.DEV);
+// The API key is only ever sent to the worker this build points at (this
+// page's own origin in a same-origin build), never to a `?worker=` override
+// (see canUseKeySignIn).
+var KEY_SIGN_IN_ALLOWED = canUseKeySignIn(WORKER, BUILT_IN_WORKER);
 var initialUrlState = parseUrlState(location.search);
 var site = '';
 var period = initialUrlState.period || '7d';

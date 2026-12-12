@@ -39,7 +39,21 @@ Nothing read them. You can delete them from your `wrangler.toml`, or leave them:
 
 ### Self-hosting with `create-flarelytics`
 
-`bash packages/worker/setup.sh` is now a thin wrapper that builds `create-flarelytics` from your checkout and runs it. The CLI deploys the real worker, creates the KV namespace and generates `QUERY_API_KEY`, `VISITOR_SALT` and `SESSION_SECRET`. Running it again in the same directory updates the worker and keeps your secrets, routes and extra `[vars]`. The CLI deploys the worker only; deploy the dashboard yourself (see the README) and set `DASHBOARD_URL` afterwards.
+`bash packages/worker/setup.sh` is now a thin wrapper that builds `create-flarelytics` from your checkout and runs it. The CLI deploys the real worker, creates the KV namespace and generates `QUERY_API_KEY`, `VISITOR_SALT` and `SESSION_SECRET`. Running it again in the same directory updates the worker and keeps your secrets, routes and extra `[vars]`. The CLI also deploys the dashboard, as static assets of the same worker (see "One URL for dashboard and worker" below).
+
+### One URL for dashboard and worker
+
+`create-flarelytics` now deploys the dashboard together with the worker. The worker serves it as static assets and runs with `DASHBOARD_ORIGIN_MODE = "same-origin"`: the only trusted dashboard origin is the origin of the request itself, and the session cookie is host-only. Open `https://<your-worker>.workers.dev/` and sign in with your API key.
+
+If you set up a project with an earlier version of the CLI and added `DASHBOARD_URL` and `COOKIE_DOMAIN` (dashboard on Cloudflare Pages), running the CLI again changes this:
+
+- `DASHBOARD_URL` and `COOKIE_DOMAIN` are ignored. The CLI prints a warning when it finds them and leaves them in `wrangler.toml`; remove them to stop the warning.
+- The old Pages dashboard can no longer sign in to the worker. Use the worker URL instead and delete the Pages project when you no longer need it.
+- Existing sessions end, because the cookie moves from the shared domain to the worker's host. Everyone signs in again.
+
+Same-origin mode needs a hostname used only by this worker: the `workers.dev` URL, or a `custom_domain = true` route. Don't use a route pattern on a zone you also serve pages from, such as `yoursite.com/api/*`: every page on that origin would be trusted for key sign-in and admin changes. The worker trusts its own origin only over `https`, or `http` on `localhost`, `127.0.0.1` and `[::1]` for `wrangler dev`.
+
+To keep the dashboard on its own origin, don't re-run the CLI over that project, or leave `DASHBOARD_ORIGIN_MODE` unset in a worker you deploy by hand.
 
 ### Changed names and behaviour
 
@@ -61,9 +75,9 @@ The script deletes `www.`-form ownership keys and list entries and tells you whi
 
 ### How to upgrade
 
-- Deployed with `create-flarelytics` or `setup.sh`: run it again in the same directory with `bash packages/worker/setup.sh` from a newer checkout. Once `create-flarelytics` is published to npm (its first release hasn't happened yet), `npm create flarelytics@latest my-analytics` does the same. Then add `DASHBOARD_URL` and `COOKIE_DOMAIN` to the project's `wrangler.toml` and deploy again.
+- Deployed with `create-flarelytics` or `setup.sh`: run it again in the same directory with `bash packages/worker/setup.sh` from a newer checkout. Once `create-flarelytics` is published to npm (its first release hasn't happened yet), `npm create flarelytics@latest my-analytics` does the same. The dashboard is then served at the worker URL and needs no `DASHBOARD_URL` or `COOKIE_DOMAIN`.
 - Deployed by hand: pull, then `cd packages/worker && npm run deploy`, and add the settings above.
-- Rebuild and redeploy the dashboard with `PUBLIC_API_BASE` set.
+- Dashboard on its own origin: rebuild and redeploy it with `PUBLIC_API_BASE` set. Projects deployed with the CLI get the dashboard from the worker and skip this.
 
 The tracker script is served by the worker, so it updates with the worker.
 

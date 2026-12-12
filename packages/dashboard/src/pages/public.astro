@@ -3,7 +3,7 @@ import Layout from '../layouts/Layout.astro';
 import Logo from '../components/Logo.astro';
 
 // The worker this dashboard was built for; see index.astro.
-const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev';
+const apiBase = __FLARELYTICS_WORKER__;
 ---
 
 <Layout title="Public Analytics — Flarelytics">
@@ -31,7 +31,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
       <div class="setup-url">
         <p class="mono-note">Share URL format</p>
         <p class="mono-note setup-url-value">/public?site=yoursite.com</p>
-        <p class="mono-note">on the dashboard deployed with your worker (built with <code class="code-chip">PUBLIC_API_BASE</code> set to the worker's URL)</p>
+        <p class="mono-note">on your worker's URL if create-flarelytics deployed it, otherwise on the dashboard built for your worker (<code class="code-chip">PUBLIC_API_BASE</code> set to the worker's URL)</p>
       </div>
     </div>
   </div>
@@ -110,12 +110,12 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   // @ts-nocheck
   import { esc } from '../lib/escape';
   import { num, chartDateLabel } from '../lib/format';
-  import { resolveWorkerOrigin } from '../lib/worker-origin';
+  import { resolveWorkerOrigin, builtInWorkerOrigin } from '../lib/worker-origin';
 
   var params = new URLSearchParams(location.search);
   // The build-time worker, or a `?worker=` override that resolveWorkerOrigin
   // allows (any http(s) origin in dev builds, loopback otherwise).
-  var workerUrl = resolveWorkerOrigin(params.get('worker'), window.FLARELYTICS_API_BASE || '', import.meta.env.DEV);
+  var workerUrl = resolveWorkerOrigin(params.get('worker'), builtInWorkerOrigin(window.FLARELYTICS_API_BASE || '', location.origin), import.meta.env.DEV);
   var siteParam = params.get('site') || '';
 
   function show(id) {

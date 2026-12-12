@@ -1,6 +1,6 @@
 /** Stands in for `npx wrangler` at the process boundary: records each call plus the files wrangler would see. */
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import { PENDING_API_KEY } from '../src/deploy.js';
 import type { CommandResult, CommandRunner, RunOptions } from '../src/wrangler.js';
 
@@ -14,6 +14,8 @@ export interface Call {
   /** What the project directory and secrets file held when wrangler ran. */
   toml?: string;
   bundle?: string;
+  /** Files under dashboard/ (relative paths, sorted) and their contents. */
+  dashboard?: Record<string, string>;
   secretsFile?: string;
   secretsMode?: number;
   secrets?: Record<string, string>;
@@ -65,6 +67,14 @@ export function fakeWrangler(projectDir: string, responses: FakeResponses = {}, 
       call.toml = existsSync(tomlPath) ? readFileSync(tomlPath, 'utf-8') : undefined;
       const bundlePath = join(projectDir, 'worker/index.js');
       call.bundle = existsSync(bundlePath) ? readFileSync(bundlePath, 'utf-8') : undefined;
+      const dashboardPath = join(projectDir, 'dashboard');
+      if (existsSync(dashboardPath)) {
+        const files = (readdirSync(dashboardPath, { recursive: true, withFileTypes: true }))
+          .filter((entry) => entry.isFile())
+          .map((entry) => relative(dashboardPath, join(entry.parentPath, entry.name)).split(sep).join('/'))
+          .sort();
+        call.dashboard = Object.fromEntries(files.map((f) => [f, readFileSync(join(dashboardPath, f), 'utf-8')]));
+      }
       const i = args.indexOf('--secrets-file');
       if (i !== -1) {
         call.secretsFile = args[i + 1];

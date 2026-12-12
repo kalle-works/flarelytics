@@ -13,7 +13,16 @@ export interface RunFacts {
   bundledVersion: string;
   /** What the running worker reports, if known. */
   deployedVersion?: string;
+  /** Names of the vars in the project's existing wrangler.toml (empty for a new project). */
+  existingVars?: readonly string[];
 }
+
+/**
+ * Vars of the old split setup (dashboard on its own origin). The CLI now
+ * deploys the dashboard with the worker in same-origin mode, where the worker
+ * ignores both.
+ */
+export const SPLIT_DASHBOARD_VARS = ['DASHBOARD_URL', 'COOKIE_DOMAIN'] as const;
 
 /** Every question defaults to No. No to `add-visitor-salt` skips the salt; No to the others cancels. */
 export type Question =
@@ -29,6 +38,21 @@ export interface RunPlan {
    * project, and for one whose first deploy never finished.
    */
   confirmCreate: boolean;
+  /**
+   * Split-dashboard vars an existing project still sets. They no longer have
+   * any effect; see splitDashboardWarning for what to tell the user.
+   */
+  ignoredSplitDashboardVars: string[];
+}
+
+/** The update warning for a project that still carries split-dashboard vars. */
+export function splitDashboardWarning(vars: readonly string[]): string {
+  return (
+    `This project's wrangler.toml sets ${vars.join(' and ')}. The dashboard now ships with the worker and is served at ` +
+    'the worker URL, so these settings are ignored. A separately hosted dashboard (Cloudflare Pages, for example) ' +
+    'can no longer sign in to this worker. Everyone must sign in again at the worker URL, because the session ' +
+    'cookie is now host-only. The vars are kept in wrangler.toml; remove them to stop this warning.'
+  );
 }
 
 export function planRun(facts: RunFacts): RunPlan {
@@ -63,6 +87,8 @@ export function planRun(facts: RunFacts): RunPlan {
   return {
     questions,
     confirmCreate: facts.project === 'new' || (!workerExists && !facts.deployedBefore),
+    ignoredSplitDashboardVars:
+      facts.project === 'update' ? SPLIT_DASHBOARD_VARS.filter((name) => facts.existingVars?.includes(name)) : [],
   };
 }
 

@@ -38,7 +38,7 @@ export function dataCorsHeaders(request: Request, env: Env): Record<string, stri
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
-  if (origin && dashboardOrigins(env).includes(origin)) {
+  if (origin && dashboardOrigins(request, env).includes(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Credentials'] = 'true';
   } else if (origin) {

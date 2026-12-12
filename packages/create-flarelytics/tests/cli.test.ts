@@ -3,7 +3,7 @@
  * replaced at their boundaries.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,11 +68,14 @@ describe('main', () => {
     projectDir = join(dir, 'project');
     files = {
       workerBundle: join(dir, 'bundle.js'),
+      dashboardAssets: join(dir, 'dashboard'),
       workerMeta: join(dir, 'meta.json'),
       exampleToml: EXAMPLE_TOML,
       packageJson: join(dir, 'package.json'),
     };
     writeFileSync(files.workerBundle, 'export default { fetch() {} };');
+    mkdirSync(files.dashboardAssets);
+    writeFileSync(join(files.dashboardAssets, 'index.html'), '<!doctype html>');
     writeFileSync(files.workerMeta, '{"workerVersion":"1.0.0"}');
     writeFileSync(files.packageJson, '{"version":"0.1.0"}');
     exitLog = [];
@@ -128,13 +131,32 @@ describe('main', () => {
     return run;
   }
 
-  it('deploys a new project, shows the new API key once and keeps no copy of it', async () => {
+  it('deploys a new project, shows the dashboard URL and the new API key once and keeps no copy of it', async () => {
     const { shown, calls } = await deployNewProject();
     const key = calls.find((c) => c.args[0] === 'deploy')!.secrets!.QUERY_API_KEY;
 
     expect(finalNote(shown)).toContain(key);
+    // The worker serves the dashboard at its root.
+    expect(finalNote(shown)).toMatch(new RegExp(`Dashboard\\S*\\s+${WORKER_URL.replace(/\./g, '\\.')}/\\s`));
     expect(existsSync(join(projectDir, PENDING_API_KEY))).toBe(false);
     expect(exitLog).toEqual([]);
+  });
+
+  it('warns when an updated project still sets the old split-dashboard vars', async () => {
+    await deployNewProject();
+    const tomlPath = join(projectDir, 'wrangler.toml');
+    writeFileSync(tomlPath, readFileSync(tomlPath, 'utf-8').replace('[vars]\n', '[vars]\nDASHBOARD_URL = "https://app.example.com"\n'));
+    const { deps, shown } = setup({}, { secrets: ALL_SECRETS }, 200);
+    await main([projectDir], deps);
+    const warning = shown.find((line) => line.startsWith('warn:') && line.includes('DASHBOARD_URL'));
+    expect(warning).toContain('ignored');
+    expect(warning).toContain('sign in again');
+
+    // The vars are kept, so the warning repeats until the user removes them; then it stops.
+    writeFileSync(tomlPath, readFileSync(tomlPath, 'utf-8').replace('DASHBOARD_URL = "https://app.example.com"\n', ''));
+    const clean = setup({}, { secrets: ALL_SECRETS }, 200);
+    await main([projectDir], clean.deps);
+    expect(clean.shown.some((line) => line.includes('DASHBOARD_URL'))).toBe(false);
   });
 
   describe('with a key saved by an interrupted run', () => {

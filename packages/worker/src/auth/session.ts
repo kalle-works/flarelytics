@@ -6,8 +6,11 @@
  * take effect immediately).
  *
  * Cookie security (secure by default): `__Secure-` prefix, HttpOnly, Secure.
- * When COOKIE_DOMAIN is set (e.g. `flarelytics.dev`) the cookie is scoped to
- * that registrable domain with SameSite=Lax, making `app.` ↔ `api.` requests
+ * When the worker serves the dashboard itself (DASHBOARD_ORIGIN_MODE =
+ * "same-origin") the cookie is host-only with SameSite=Lax: dashboard and API
+ * share one origin, so no cross-site rule applies. Otherwise, when
+ * COOKIE_DOMAIN is set (e.g. `flarelytics.dev`) the cookie is scoped to that
+ * registrable domain with SameSite=Lax, making `app.` ↔ `api.` requests
  * first-party same-site — robust against Safari/Chrome third-party-cookie
  * blocking. Without a domain (local/preview) it falls back to the degraded
  * SameSite=None cross-site mode.
@@ -19,6 +22,7 @@ import {
   base64urlEncode, base64urlDecode, hmacSha256, timingSafeEqual,
   randomBytes, utf8ToBytes, bytesToUtf8,
 } from './crypto';
+import { type DashboardModeEnv, servesDashboardSameOrigin } from './dashboard-mode';
 
 export const SESSION_COOKIE_NAME = '__Secure-fl_session';
 const COOKIE_MAXAGE = 8 * 60 * 60;
@@ -73,6 +77,17 @@ export interface SessionEnv {
 export interface CookieOptions {
   /** Registrable domain for the cookie (e.g. `flarelytics.dev`). Empty → no Domain attr, SameSite=None. */
   cookieDomain?: string;
+  /**
+   * The dashboard is served from the worker's own origin: host-only cookie
+   * with SameSite=Lax. Wins over cookieDomain.
+   */
+  sameOriginDashboard?: boolean;
+}
+
+/** Cookie scope for this deployment; every session cookie the worker sets or clears uses it. */
+export function sessionCookieOptions(env: DashboardModeEnv & { COOKIE_DOMAIN?: string }): CookieOptions {
+  if (servesDashboardSameOrigin(env)) return { sameOriginDashboard: true };
+  return { cookieDomain: env.COOKIE_DOMAIN };
 }
 
 /**
@@ -124,7 +139,11 @@ export function readRequestSession(request: Request, env: SessionEnv): Promise<S
 
 function buildCookieHeader(name: string, value: string, maxAge: number, opts: CookieOptions): string {
   const attrs = [`${name}=${value}`, `Path=/`, `HttpOnly`, `Secure`, `Max-Age=${maxAge}`];
-  if (opts.cookieDomain) {
+  if (opts.sameOriginDashboard) {
+    // Host-only (no Domain): only the worker's own origin, which is also the
+    // dashboard's, ever receives it.
+    attrs.push(`SameSite=Lax`);
+  } else if (opts.cookieDomain) {
     attrs.push(`Domain=${opts.cookieDomain}`, `SameSite=Lax`);
   } else {
     // Degraded cross-site mode (no shared registrable domain). Required for the
@@ -137,7 +156,7 @@ function buildCookieHeader(name: string, value: string, maxAge: number, opts: Co
 export async function createSessionCookie(
   {
     email, name, picture, sub, orgs, active_org, secret,
-    sid: keepSid, exp: keepExp, orgs_refreshed_at, cookieDomain, kind, key_fp,
+    sid: keepSid, exp: keepExp, orgs_refreshed_at, cookieDomain, sameOriginDashboard, kind, key_fp,
   }: {
     email: string;
     name?: string;
@@ -150,6 +169,7 @@ export async function createSessionCookie(
     exp?: number;
     orgs_refreshed_at?: number;
     cookieDomain?: string;
+    sameOriginDashboard?: boolean;
     kind?: 'api_key';
     key_fp?: string;
   },
@@ -180,12 +200,12 @@ export async function createSessionCookie(
   const macBytes = await hmacSha256(secret, payloadB64);
   const value = `${payloadB64}.${base64urlEncode(macBytes)}`;
   const maxAge = Math.max(1, exp - now);
-  const cookieHeader = buildCookieHeader(SESSION_COOKIE_NAME, value, maxAge, { cookieDomain });
+  const cookieHeader = buildCookieHeader(SESSION_COOKIE_NAME, value, maxAge, { cookieDomain, sameOriginDashboard });
   return { cookieHeader, sid, payload };
 }
 
-export function clearSessionCookieHeader(cookieDomain?: string): string {
-  return buildCookieHeader(SESSION_COOKIE_NAME, '', 0, { cookieDomain });
+export function clearSessionCookieHeader(opts: CookieOptions): string {
+  return buildCookieHeader(SESSION_COOKIE_NAME, '', 0, opts);
 }
 
 export async function readSession(

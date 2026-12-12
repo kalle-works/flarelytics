@@ -3,15 +3,21 @@
   "extends": ["//"],
   "tasks": {
     // The CLI bundles the worker's sources (listed as inputs) and the tracker
-    // build they import. It does not need the worker's own build (a wrangler
-    // dry-run that needs a wrangler.toml), so this replaces ^build.
+    // build they import, and builds the dashboard from its sources in
+    // same-origin mode itself. It does not need the worker's own build (a
+    // wrangler dry-run that needs a wrangler.toml) or the dashboard's (built
+    // for a named worker), so this replaces ^build.
     "build": {
       "dependsOn": ["@flarelytics/tracker#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/worker/src/**",
         "$TURBO_ROOT$/packages/worker/package.json",
-        "$TURBO_ROOT$/packages/worker/wrangler.toml.example"
+        "$TURBO_ROOT$/packages/worker/wrangler.toml.example",
+        "$TURBO_ROOT$/packages/dashboard/src/**",
+        "$TURBO_ROOT$/packages/dashboard/astro.config.mjs",
+        "$TURBO_ROOT$/packages/dashboard/package.json",
+        "$TURBO_ROOT$/packages/dashboard/tsconfig.json"
       ]
     },
     "typecheck": {
@@ -23,7 +29,9 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/worker/src/**",
         "$TURBO_ROOT$/packages/worker/package.json",
-        "$TURBO_ROOT$/packages/worker/wrangler.toml.example"
+        "$TURBO_ROOT$/packages/worker/wrangler.toml.example",
+        "$TURBO_ROOT$/packages/dashboard/src/**",
+        "$TURBO_ROOT$/packages/dashboard/astro.config.mjs"
       ]
     }
   }

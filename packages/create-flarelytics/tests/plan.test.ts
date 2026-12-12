@@ -40,6 +40,15 @@ describe('planRun', () => {
     expect(planRun(facts(overrides)).confirmCreate).toBe(confirm);
   });
 
+  // The old split setup keeps its vars; same-origin mode ignores them.
+  it.each([
+    ['update with the old split-dashboard vars', { existingVars: ['DASHBOARD_URL', 'COOKIE_DOMAIN', 'ALLOWED_ORIGINS'] }, ['DASHBOARD_URL', 'COOKIE_DOMAIN']],
+    ['update with only DASHBOARD_URL', { existingVars: ['DASHBOARD_URL'] }, ['DASHBOARD_URL']],
+    ['update without them', { existingVars: ['ALLOWED_ORIGINS'] }, []],
+  ] as Array<[string, Partial<RunFacts>, string[]]>)('flags ignored vars for %s', (_name, overrides, expected) => {
+    expect(planRun(facts(overrides)).ignoredSplitDashboardVars).toEqual(expected);
+  });
+
   it('names both versions in the downgrade question', () => {
     expect(planRun(facts({ deployedVersion: '1.1.0' })).questions).toEqual([
       { kind: 'downgrade', deployed: '1.1.0', bundled: '1.0.0' },

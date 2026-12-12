@@ -15,8 +15,9 @@ import {
 } from './oidc';
 import {
   createSessionCookie, readRequestSession, clearSessionCookieHeader, buildOrgList,
-  isOidcConfigured, apiKeyFingerprint,
+  isOidcConfigured, apiKeyFingerprint, sessionCookieOptions,
 } from './session';
+import { servesDashboardSameOrigin } from './dashboard-mode';
 import {
   maybeRefreshSession, storeRefreshToken, deleteRefreshToken,
 } from './session-refresh';
@@ -36,6 +37,8 @@ export interface AuthEnv {
   OIDC_REDIRECT_URI?: string;
   SESSION_SECRET?: string;
   DASHBOARD_URL?: string;
+  /** "same-origin": the worker serves the dashboard itself (see dashboard-mode.ts). */
+  DASHBOARD_ORIGIN_MODE?: string;
   COOKIE_DOMAIN?: string;
   ADMIN_EMAILS?: string;
   QUERY_API_KEY?: string;
@@ -57,10 +60,32 @@ export function dashboardUrl(env: AuthEnv): URL | null {
   }
 }
 
-const DASHBOARD_URL_HINT = 'Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard\'s http(s) URL (e.g. https://app.example.com; http://localhost:4321 in .dev.vars for local development) and deploy.';
+const DASHBOARD_URL_HINT = 'Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard\'s http(s) URL (e.g. https://app.example.com; http://localhost:4321 in .dev.vars for local development) and deploy. If this worker serves the dashboard itself as static assets, set DASHBOARD_ORIGIN_MODE = "same-origin" instead.';
 
-/** Dashboard origins permitted for credentialed CORS + the CSRF same-origin guard. */
-export function dashboardOrigins(env: AuthEnv): string[] {
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * The request's own origin as the single trusted dashboard origin, but only
+ * when it is https, or a loopback host (`wrangler dev` serves plain http on
+ * localhost). A non-loopback http origin is spoofable on the network path, so
+ * it gets no trusted dashboard origin and key sign-in, admin changes and
+ * credentialed CORS are all refused there.
+ */
+function ownOriginIfTrustworthy(request: Request): string[] {
+  const url = new URL(request.url);
+  if (url.protocol === 'https:') return [url.origin];
+  if (url.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(url.hostname)) return [url.origin];
+  return [];
+}
+
+/**
+ * Dashboard origins permitted for credentialed CORS + the CSRF same-origin guard.
+ * When the worker serves the dashboard itself, that is exactly the origin the
+ * request was made to (its Host, which a browser page cannot forge) and
+ * nothing else; DASHBOARD_URL is not consulted.
+ */
+export function dashboardOrigins(request: Request, env: AuthEnv): string[] {
+  if (servesDashboardSameOrigin(env)) return ownOriginIfTrustworthy(request);
   const url = dashboardUrl(env);
   if (!url) return [];
   const origins = [url.origin];
@@ -74,7 +99,7 @@ export function dashboardOrigins(env: AuthEnv): string[] {
 /** Credentialed CORS headers — echoes the request origin only if it is an allowed dashboard origin. */
 export function authCorsHeaders(request: Request, env: AuthEnv): Record<string, string> {
   const origin = request.headers.get('Origin') || '';
-  const allowed = dashboardOrigins(env).includes(origin);
+  const allowed = dashboardOrigins(request, env).includes(origin);
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
@@ -86,8 +111,12 @@ export function authCorsHeaders(request: Request, env: AuthEnv): Record<string, 
   return headers;
 }
 
-/** Where sign-in and sign-out return to: the configured dashboard, never a default. */
-function homeUrl(env: AuthEnv): string | null {
+/**
+ * Where sign-in and sign-out return to: the configured dashboard, never a
+ * default. A worker that serves the dashboard returns to its own root.
+ */
+function homeUrl(request: Request, env: AuthEnv): string | null {
+  if (servesDashboardSameOrigin(env)) return new URL('/', request.url).href;
   return dashboardUrl(env)?.href ?? null;
 }
 
@@ -128,7 +157,7 @@ export async function handleLogin(request: Request, env: AuthEnv): Promise<Respo
   }
   // Sign-in ends with a redirect to the dashboard; without a configured one
   // there is nowhere safe to send the user.
-  if (!homeUrl(env)) return dashboardUrlMissing();
+  if (!homeUrl(request, env)) return dashboardUrlMissing();
   const redirectUri = env.OIDC_REDIRECT_URI || originOf(request) + CALLBACK_PATH;
   const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
   const { verifier, challenge } = await generatePkce();
@@ -148,7 +177,7 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
   if (!issuer || !clientId || !secret) {
     return jsonError('SSO is not configured', 503, {}, 'Set OIDC_ISSUER, OIDC_CLIENT_ID and the SESSION_SECRET secret to enable SSO.');
   }
-  const home = homeUrl(env);
+  const home = homeUrl(request, env);
   if (!home) return dashboardUrlMissing();
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
@@ -204,7 +233,7 @@ export async function handleCallback(request: Request, env: AuthEnv): Promise<Re
 
   const { cookieHeader, sid } = await createSessionCookie({
     email, name, picture, sub, orgs, active_org, secret,
-    cookieDomain: env.COOKIE_DOMAIN,
+    ...sessionCookieOptions(env),
   });
 
   // Store the refresh token in KV keyed by sid → enables silent orgs/roles
@@ -224,12 +253,12 @@ export async function handleLogout(request: Request, env: AuthEnv): Promise<Resp
   // cross-site `<img src=.../logout>` from killing a victim's refresh token
   // (denial-of-session CSRF). The cookie is cleared unconditionally below, which
   // is harmless on its own.
-  if (session && session.sid && isSameOrigin(request, dashboardOrigins(env))) {
+  if (session && session.sid && isSameOrigin(request, dashboardOrigins(request, env))) {
     await deleteRefreshToken(env, session.sid);
   }
-  const clearSession = clearSessionCookieHeader(env.COOKIE_DOMAIN);
+  const clearSession = clearSessionCookieHeader(sessionCookieOptions(env));
   const clearFlow = clearOidcFlowCookieHeader();
-  const home = homeUrl(env);
+  const home = homeUrl(request, env);
   if (!home) {
     // No dashboard to return to: clear the cookies and say so.
     const headers = new Headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -309,7 +338,7 @@ export async function handleMe(request: Request, env: AuthEnv): Promise<Response
  */
 export async function handleSwitchOrg(request: Request, env: AuthEnv): Promise<Response> {
   const cors = authCorsHeaders(request, env);
-  if (!isSameOrigin(request, dashboardOrigins(env))) {
+  if (!isSameOrigin(request, dashboardOrigins(request, env))) {
     return jsonError('Forbidden', 403, cors);
   }
   const session = await readRequestSession(request, env);
@@ -327,7 +356,7 @@ export async function handleSwitchOrg(request: Request, env: AuthEnv): Promise<R
     email: session.email, name: session.name, picture: session.picture,
     sub: session.sub, orgs: session.orgs, active_org: target.id,
     sid: session.sid, exp: session.exp, orgs_refreshed_at: session.orgs_refreshed_at,
-    secret: env.SESSION_SECRET || '', cookieDomain: env.COOKIE_DOMAIN,
+    secret: env.SESSION_SECRET || '', ...sessionCookieOptions(env),
   });
   const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors });
   headers.append('Set-Cookie', cookieHeader);
@@ -380,11 +409,12 @@ export async function handleKeyLogin(
     return json({ error: 'Not Found', hint: 'This deployment signs in with SSO. Use GET /api/auth/login; X-API-Key keeps working for programmatic access.' }, 404);
   }
   // The CSRF guard below only means something against an explicit dashboard
-  // origin; never fall back to a default one for a full-access sign-in.
-  if (!dashboardUrl(env)) {
+  // origin (DASHBOARD_URL, or the worker's own when it serves the dashboard);
+  // never fall back to a default one for a full-access sign-in.
+  if (!servesDashboardSameOrigin(env) && !dashboardUrl(env)) {
     return json({ error: 'DASHBOARD_URL is not set or invalid', hint: `API-key sign-in only accepts requests from the dashboard's origin. ${DASHBOARD_URL_HINT}` }, 503);
   }
-  if (!isSameOrigin(request, dashboardOrigins(env))) return json({ error: 'Forbidden' }, 403);
+  if (!isSameOrigin(request, dashboardOrigins(request, env))) return json({ error: 'Forbidden' }, 403);
   if (!env.QUERY_API_KEY) {
     return json({ error: 'API-key login is not configured', hint: 'Set the key with `wrangler secret put QUERY_API_KEY`, then sign in with it.' }, 503);
   }
@@ -424,7 +454,7 @@ export async function handleKeyLogin(
 
   const { cookieHeader } = await createSessionCookie({
     email: '', sub: null, orgs: [], active_org: null, secret,
-    cookieDomain: env.COOKIE_DOMAIN,
+    ...sessionCookieOptions(env),
     kind: 'api_key', key_fp: await apiKeyFingerprint(secret, env.QUERY_API_KEY),
   });
   return json({ ok: true }, 200, { 'Set-Cookie': cookieHeader });

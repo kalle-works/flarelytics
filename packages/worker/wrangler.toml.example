@@ -79,7 +79,8 @@ DATASET_NAME = "flarelytics"
 # Authenticate dashboard users via an OIDC provider and scope each user to the
 # sites their active organization owns. Leave the OIDC_* vars unset on a
 # single-owner install: the dashboard then signs in with QUERY_API_KEY
-# (needs SESSION_SECRET and DASHBOARD_URL, the dashboard's origin).
+# (needs SESSION_SECRET, plus DASHBOARD_URL set to the dashboard's origin, or the
+# same-origin mode below).
 # OIDC_ISSUER = "https://id.palvelureppu.fi"
 # OIDC_CLIENT_ID = "flarelytics"
 # OIDC_REDIRECT_URI = "https://api.yoursite.com/api/auth/oidc/callback"
@@ -90,6 +91,24 @@ DATASET_NAME = "flarelytics"
 # COOKIE_DOMAIN = "yoursite.com"
 # Superadmins that may query any site regardless of org mapping.
 # ADMIN_EMAILS = "you@yoursite.com"
+
+# ── Dashboard served by this worker (optional) ───────────────────────────────
+# create-flarelytics deploys the dashboard as static assets of this worker, so
+# dashboard and API share one origin (the workers.dev URL, or any custom domain
+# you add later). It writes these two settings into its own wrangler.toml:
+#   [assets]
+#   directory = "dashboard"
+#   DASHBOARD_ORIGIN_MODE = "same-origin"   (in [vars])
+# In that mode the worker trusts only its own origin for sign-in, CORS and the
+# CSRF guard, the session cookie is host-only with SameSite=Lax, and
+# DASHBOARD_URL and COOKIE_DOMAIN are ignored. Leave it unset when the
+# dashboard runs on its own origin (DASHBOARD_URL above).
+# The whole origin is trusted, so use it only on a hostname that belongs to
+# this worker alone: the workers.dev URL or a `custom_domain = true` route.
+# Never combine it with a zone route pattern such as `yoursite.com/api/*`:
+# every page on that origin would be trusted for key sign-in and admin changes.
+# Only https origins are trusted, plus http on localhost for `wrangler dev`.
+# DASHBOARD_ORIGIN_MODE = "same-origin"
 
 # Secrets (set via `wrangler secret put`):
 #   QUERY_API_KEY      — random string for programmatic/server-side auth

@@ -1863,6 +1863,115 @@ describe('X-API-Key DELETE /admin/sites and site settings', () => {
   });
 });
 
+// create-flarelytics deploys the dashboard as static assets of the worker, so
+// both share one origin: the workers.dev URL or any custom domain added later.
+describe('dashboard served by the worker (DASHBOARD_ORIGIN_MODE = "same-origin")', () => {
+  const SECRET = 'test-session-secret-at-least-32-chars-long';
+  const SELF = 'https://stats.example.workers.dev';
+
+  function sameOriginEnv(over: Record<string, unknown> = {}) {
+    return makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_ORIGIN_MODE: 'same-origin', ...over });
+  }
+  const keyLogin = (env: ReturnType<typeof makeEnv>, origin: string | null, url = `${SELF}/api/auth/key-login`) =>
+    worker.fetch(new Request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
+      body: JSON.stringify({ key: 'test-key' }),
+    }), env, {} as ExecutionContext);
+  const sessionOf = (res: Response) => /__Secure-fl_session=[^;]+/.exec(res.headers.get('Set-Cookie') ?? '')![0];
+
+  it('signs in from the worker\'s own origin without DASHBOARD_URL, with a host-only SameSite=Lax cookie that can change sites', async () => {
+    // COOKIE_DOMAIN set as well: one origin needs no cross-subdomain cookie, so it must not apply.
+    const env = sameOriginEnv({ COOKIE_DOMAIN: 'example.workers.dev' });
+    const res = await keyLogin(env, SELF);
+    expect(res.status).toBe(200);
+    const setCookie = res.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).not.toContain('SameSite=None');
+    expect(setCookie).not.toContain('Domain=');
+
+    const added = await worker.fetch(new Request(`${SELF}/admin/sites`, {
+      method: 'POST', headers: { Cookie: sessionOf(res), Origin: SELF, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostname: 'newsite.com' }),
+    }), env, {} as ExecutionContext);
+    expect(added.status).toBe(200);
+  });
+
+  it('trusts no other origin for sign-in, site changes or credentialed CORS, not even DASHBOARD_URL', async () => {
+    const env = sameOriginEnv({ DASHBOARD_URL: 'https://app.example.com' });
+    for (const origin of ['https://evil.example', 'https://other.workers.dev', 'https://app.example.com', 'http://stats.example.workers.dev', 'null', null]) {
+      const res = await keyLogin(env, origin);
+      expect(res.status, String(origin)).toBe(403);
+      expect(res.headers.get('Set-Cookie'), String(origin)).toBeNull();
+    }
+
+    const cookie = sessionOf(await keyLogin(env, SELF));
+    await env.SITE_CONFIG.put('allowed_origins', JSON.stringify(['https://keep.com']));
+    for (const [method, body] of [['POST', { hostname: 'evil-added.com' }], ['DELETE', { hostname: 'keep.com' }], ['PATCH', { site: 'keep.com', article_prefix: '/x/' }]] as const) {
+      const res = await worker.fetch(new Request(`${SELF}/admin/sites`, {
+        method, headers: { Cookie: cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      }), env, {} as ExecutionContext);
+      expect(res.status, method).toBe(403);
+    }
+    expect(JSON.parse((await env.SITE_CONFIG.get('allowed_origins'))!)).toEqual(['https://keep.com']);
+
+    const me = await worker.fetch(new Request(`${SELF}/api/auth/me`, { headers: { Cookie: cookie, Origin: 'https://evil.example' } }), env, {} as ExecutionContext);
+    expect(me.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it('trusts its own origin only over https, or http on a loopback host (wrangler dev)', async () => {
+    const env = sameOriginEnv();
+    const insecure = 'http://stats.example.workers.dev';
+    const refused = await keyLogin(env, insecure, `${insecure}/api/auth/key-login`);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('Set-Cookie')).toBeNull();
+    const preflight = await worker.fetch(new Request(`${insecure}/api/auth/me`, {
+      method: 'OPTIONS', headers: { Origin: insecure },
+    }), env, {} as ExecutionContext);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
+
+    for (const local of ['http://localhost:8787', 'http://127.0.0.1:8787', 'http://[::1]:8787']) {
+      const res = await keyLogin(env, local, `${local}/api/auth/key-login`);
+      expect(res.status, local).toBe(200);
+    }
+  });
+
+  it.each(['true', 'Same-Origin', 'same-origin ', ''])('keeps split-origin rules for DASHBOARD_ORIGIN_MODE=%j', async (mode) => {
+    const env = makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: 'https://app.flarelytics.dev', DASHBOARD_ORIGIN_MODE: mode });
+    expect((await keyLogin(env, SELF)).status).toBe(403);
+    expect((await keyLogin(env, 'https://app.flarelytics.dev')).status).toBe(200);
+  });
+
+  it('answers a preflight with credentialed CORS for its own origin only', async () => {
+    const env = sameOriginEnv();
+    const preflight = (origin: string) => worker.fetch(new Request(`${SELF}/api/auth/me`, {
+      method: 'OPTIONS', headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' },
+    }), env, {} as ExecutionContext);
+    const own = await preflight(SELF);
+    expect(own.status).toBe(204);
+    expect(own.headers.get('Access-Control-Allow-Origin')).toBe(SELF);
+    expect(own.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+    const foreign = await preflight('https://evil.example');
+    expect(foreign.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it('signs out back to its own root and clears the host-only cookie', async () => {
+    const res = await worker.fetch(new Request(`${SELF}/api/auth/logout`), sameOriginEnv({ COOKIE_DOMAIN: 'example.workers.dev' }), {} as ExecutionContext);
+    expect(res.status).toBe(302);
+    expect(res.headers.get('Location')).toBe(`${SELF}/`);
+    const cleared = res.headers.get('Set-Cookie') ?? '';
+    expect(cleared).toMatch(/__Secure-fl_session=;.*Max-Age=0/);
+    expect(cleared).not.toContain('Domain=');
+  });
+
+  it('is off unless set: a split-origin worker does not trust its own origin', async () => {
+    const env = makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: 'https://app.flarelytics.dev' });
+    const res = await keyLogin(env, 'https://worker.test', 'https://worker.test/api/auth/key-login');
+    expect(res.status).toBe(403);
+    expect((await keyLogin(env, 'https://app.flarelytics.dev', 'https://worker.test/api/auth/key-login')).status).toBe(200);
+  });
+});
+
 describe('X-API-Key comparisons are timing-safe (equal-length, last-byte-different key rejected)', () => {
   const WRONG_KEY_SAME_LENGTH = 'test-kex';
 

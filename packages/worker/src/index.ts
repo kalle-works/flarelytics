@@ -297,7 +297,7 @@ export default {
     if (request.method === 'OPTIONS') {
       const origin = request.headers.get('Origin');
       // Credentialed preflight for dashboard-origin requests (cookie auth).
-      if (origin && dashboardOrigins(env).includes(origin)) {
+      if (origin && dashboardOrigins(request, env).includes(origin)) {
         return new Response(null, { status: 204, headers: authCorsHeaders(request, env) });
       }
       const allowAny = request.headers.get('Access-Control-Request-Headers')?.includes('x-api-key') ?? false;

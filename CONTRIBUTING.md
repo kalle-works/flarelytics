@@ -27,13 +27,15 @@ Give the worker its local settings:
 cp packages/worker/.dev.vars.example packages/worker/.dev.vars
 ```
 
-`.dev.vars` sets `DASHBOARD_URL=http://localhost:4321`, `SESSION_SECRET` and `QUERY_API_KEY` for `wrangler dev`. The worker only trusts and redirects to the dashboard named in `DASHBOARD_URL`; without it, sign-in answers 503. Run the dashboard with `PUBLIC_API_BASE=http://localhost:8787` (in dev mode `?worker=http://localhost:8787` also works) and sign in with the key from `.dev.vars`.
+`.dev.vars` sets `DASHBOARD_URL=http://localhost:4321`, `SESSION_SECRET` and `QUERY_API_KEY` for `wrangler dev`. The worker only trusts and redirects to the dashboard named in `DASHBOARD_URL`; without it, sign-in answers 503. The dashboard dev server talks to `http://localhost:8787` unless you set `PUBLIC_API_BASE` (in dev mode `?worker=http://localhost:8787` also works); sign in with the key from `.dev.vars`.
 
 ## Checks
 
 ```bash
 npm run check     # turbo: typecheck, test and build in every package. CI runs this.
 ```
+
+`npm run check` builds the dashboard with `PUBLIC_API_BASE=same-origin` unless you set `PUBLIC_API_BASE` yourself. A plain `npm run build` of the dashboard fails without it.
 
 Per package, from its directory: `npx tsc --noEmit` (or `npm run typecheck`) and `npx vitest run`. The dashboard and landing packages typecheck with `astro check`.
 

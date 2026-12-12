@@ -50,24 +50,24 @@ describe('safeReturnTo', () => {
 
 describe('dashboardOrigins / authCorsHeaders', () => {
   it('includes the configured dashboard origin and excludes localhost in production', () => {
-    const origins = dashboardOrigins(makeEnv());
+    const origins = dashboardOrigins(new Request('https://api/x'), makeEnv());
     expect(origins).toContain('https://app.flarelytics.dev');
     expect(origins).not.toContain('http://localhost:4321');
   });
 
   it('trusts no origin for a DASHBOARD_URL that is not an http(s) URL (its origin would be "null")', () => {
     for (const DASHBOARD_URL of ['app.flarelytics.dev', 'data:text/html,x', 'javascript:alert(1)']) {
-      expect(dashboardOrigins(makeEnv({ DASHBOARD_URL })), DASHBOARD_URL).toEqual([]);
+      expect(dashboardOrigins(new Request('https://api/x'), makeEnv({ DASHBOARD_URL })), DASHBOARD_URL).toEqual([]);
     }
     const req = new Request('https://api/x', { headers: { Origin: 'null' } });
     expect(authCorsHeaders(req, makeEnv({ DASHBOARD_URL: 'app.flarelytics.dev' }))['Access-Control-Allow-Origin']).toBeUndefined();
   });
 
   it('trusts localhost only when DASHBOARD_URL itself is a localhost URL', () => {
-    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'http://localhost:4321' }))).toContain('http://localhost:4321');
-    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: undefined }))).toEqual([]);
-    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'https://localhost.evil.example' }))).not.toContain('http://localhost:4321');
-    expect(dashboardOrigins(makeEnv({ DASHBOARD_URL: 'https://app.example.com/?from=localhost' }))).not.toContain('http://localhost:4321');
+    expect(dashboardOrigins(new Request('https://api/x'), makeEnv({ DASHBOARD_URL: 'http://localhost:4321' }))).toContain('http://localhost:4321');
+    expect(dashboardOrigins(new Request('https://api/x'), makeEnv({ DASHBOARD_URL: undefined }))).toEqual([]);
+    expect(dashboardOrigins(new Request('https://api/x'), makeEnv({ DASHBOARD_URL: 'https://localhost.evil.example' }))).not.toContain('http://localhost:4321');
+    expect(dashboardOrigins(new Request('https://api/x'), makeEnv({ DASHBOARD_URL: 'https://app.example.com/?from=localhost' }))).not.toContain('http://localhost:4321');
   });
   it('echoes an allowed origin with credentials', () => {
     const req = new Request('https://api/x', { headers: { Origin: 'https://app.flarelytics.dev' } });

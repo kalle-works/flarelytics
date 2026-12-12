@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { resolveWorkerOrigin } from './worker-origin';
+import { publicApiBase, resolveWorkerOrigin, buildTimeWorker, builtInWorkerOrigin, DEV_WORKER } from './worker-origin';
+import { canUseKeySignIn } from './sign-in';
 
 const BUILT = 'https://api.flarelytics.dev';
 
@@ -31,5 +32,45 @@ describe('resolveWorkerOrigin, any build', () => {
     }
     expect(resolveWorkerOrigin(null, BUILT + '/', false)).toBe(BUILT);
     expect(resolveWorkerOrigin('not a url', '', true)).toBe('');
+  });
+});
+
+// A production build without PUBLIC_API_BASE is covered by build.test.ts.
+describe('buildTimeWorker (PUBLIC_API_BASE)', () => {
+  it('points a dev build at the local wrangler dev worker by default, never at production', () => {
+    expect(buildTimeWorker(undefined, false)).toBe(DEV_WORKER);
+  });
+
+  it('accepts a worker URL as its origin, or "same-origin", and refuses anything else', () => {
+    expect(buildTimeWorker('https://api.example.com/', true)).toBe('https://api.example.com');
+    expect(buildTimeWorker('same-origin', true)).toBe('same-origin');
+    for (const value of ['api.example.com', 'javascript:alert(1)', 'same_origin']) {
+      expect(() => buildTimeWorker(value, true), value).toThrow(/PUBLIC_API_BASE/);
+    }
+  });
+});
+
+describe('a same-origin build (served by the worker itself)', () => {
+  const PAGE = 'https://stats.example.workers.dev';
+
+  it('talks to the origin the page was loaded from, and offers the key form for it', () => {
+    const builtIn = builtInWorkerOrigin('same-origin', PAGE);
+    const worker = resolveWorkerOrigin(null, builtIn, false);
+    expect(worker).toBe(PAGE);
+    expect(canUseKeySignIn(worker, builtIn)).toBe(true);
+  });
+
+  it('leaves a build for a named worker on that worker', () => {
+    expect(builtInWorkerOrigin('https://api.flarelytics.dev', PAGE)).toBe('https://api.flarelytics.dev');
+  });
+});
+
+describe('publicApiBase (PUBLIC_API_BASE from the environment or .env files)', () => {
+  it('reads a value that only a .env file provides', () => {
+    expect(publicApiBase({}, { PUBLIC_API_BASE: 'https://api.example.com' })).toBe('https://api.example.com');
+  });
+  it('prefers the real environment over a .env file, and ignores a blank one', () => {
+    expect(publicApiBase({ PUBLIC_API_BASE: 'same-origin' }, { PUBLIC_API_BASE: 'https://api.example.com' })).toBe('same-origin');
+    expect(publicApiBase({ PUBLIC_API_BASE: ' ' }, { PUBLIC_API_BASE: 'https://api.example.com' })).toBe('https://api.example.com');
   });
 });
