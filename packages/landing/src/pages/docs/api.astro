@@ -6,10 +6,10 @@ const queryCategories = [
     queries: [
       { name: 'top-pages', desc: 'Top pages by view count' },
       { name: 'top-pages-visitors', desc: 'Top pages by unique visitors' },
-      { name: 'top-pages-stories', desc: 'Top pages under an article path prefix, with unique visitors', extra: '?prefix=/a/' },
+      { name: 'top-pages-stories', desc: 'Top pages under an article path prefix, with unique visitors. Without ?prefix= it uses the site\'s stored article_prefix, else 400', extra: '?prefix=/a/' },
       { name: 'daily-views', desc: 'Pageviews per day' },
       { name: 'daily-unique-visitors', desc: 'Unique visitors per day' },
-      { name: 'total-sessions', desc: 'Total session count in period' },
+      { name: 'total-sessions', desc: 'Count of timing events in the period (shown as Engaged visits in the dashboard)' },
       { name: 'total-pageviews', desc: 'Total pageviews in period' },
       { name: 'total-visitors', desc: 'Total unique visitors in period' },
     ],
@@ -91,13 +91,15 @@ const toc = [
     { href: '#query', label: 'GET /query' },
     { href: '#query-params', label: 'Query parameters' },
     { href: '#examples', label: 'Examples' },
+    { href: '#errors', label: 'Errors' },
     { href: '#other', label: 'Other endpoints' },
+    { href: '#auth', label: 'Dashboard sign-in' },
 ];
 ---
 
 <Docs
   title="API Reference"
-  description="Flarelytics API reference: /track, /query, /health, /config, and /tracker.js endpoints."
+  description="Flarelytics API reference: /track, /query, /public-stats, /admin/sites, sign-in endpoints, /health, /config, and /tracker.js."
   path="/docs/api"
   toc={toc}
 >
@@ -125,7 +127,7 @@ const toc = [
     }
   </style>
   <h1>API Reference</h1>
-  <p>The worker exposes five endpoints. Authentication is only required on <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">/query</code>.</p>
+  <p>Only <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">/query</code> and <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">/admin/sites</code> need authentication. Send your <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">QUERY_API_KEY</code> in the <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">X-API-Key</code> header, or call from a signed-in dashboard session.</p>
 
   <h2 id="track">POST /track</h2>
   <div class="endpoint-row">
@@ -151,7 +153,7 @@ const toc = [
     <span class="method method-get">GET</span>
     <span class="path">/query</span>
   </div>
-  <p>Runs a predefined analytics query against Cloudflare Analytics Engine. Requires <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">X-API-Key</code> header matching <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">QUERY_API_KEY</code>.</p>
+  <p>Runs a predefined analytics query against Cloudflare Analytics Engine. Requires an <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">X-API-Key</code> header matching <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">QUERY_API_KEY</code>, or a dashboard session for a site the signed-in organization owns.</p>
   <p>Returns <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">{"{"} data: [...] {"}"}</code> — an array of result rows.</p>
 
   {queryCategories.map((cat) => (
@@ -174,9 +176,11 @@ const toc = [
     <tbody>
       <tr><td class="param-name">q</td><td><span class="param-req">required</span></td><td>see above</td><td>Query name</td></tr>
       <tr><td class="param-name">site</td><td><span class="param-req">required</span></td><td>hostname</td><td>Site hostname, e.g. mysite.com</td></tr>
-      <tr><td class="param-name">period</td><td><span class="param-req">required</span></td><td>7d 14d 30d 60d 90d 180d</td><td>Time window for the query</td></tr>
+      <tr><td class="param-name">period</td><td><span class="param-opt">optional</span></td><td>7d 14d 30d 60d 90d</td><td>Time window, default 30d. Analytics Engine keeps about 90 days, so nothing longer exists. Other values return 400.</td></tr>
       <tr><td class="param-name">page</td><td><span class="param-opt">optional</span></td><td>/path</td><td>Filter to a specific page path</td></tr>
-      <tr><td class="param-name">event_name</td><td><span class="param-opt">optional</span></td><td>string</td><td>Filter by custom event name</td></tr>
+      <tr><td class="param-name">event_name</td><td><span class="param-opt">optional</span></td><td>string</td><td>Custom event name, or the seconds threshold for bounce-rate-by-page</td></tr>
+      <tr><td class="param-name">prefix</td><td><span class="param-opt">optional</span></td><td>/a/</td><td>Article path prefix for top-pages-stories. Defaults to the site's stored article_prefix</td></tr>
+      <tr><td class="param-name">filter[key]</td><td><span class="param-opt">optional</span></td><td>value</td><td>Scope any query to one dimension. Keys: country, device, browser, os, referrer, page, utm_source, utm_campaign</td></tr>
     </tbody>
   </table>
 
@@ -224,6 +228,14 @@ const toc = [
     </div>
   </div>
 
+  <h2 id="errors">Errors</h2>
+  <p>Every error is JSON. <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">hint</code> says how to fix the request or the configuration and is not present on every error.</p>
+  <div class="code-block">
+    <div class="code-body">
+      <div>{"{"} <span class="code-string">"error"</span>: <span class="code-string">"Unauthorized"</span>, <span class="code-string">"hint"</span>: <span class="code-string">"Include X-API-Key header with your QUERY_API_KEY."</span> {"}"}</div>
+    </div>
+  </div>
+
   <h2 id="other">Other endpoints</h2>
   <div style="display:grid;gap:8px;margin-bottom:1rem;">
     <div style="background:var(--card);border:1px solid var(--border);border-radius:6px;padding:12px 16px;">
@@ -238,14 +250,42 @@ const toc = [
         <span class="method method-get">GET</span>
         <span class="path">/health</span>
       </div>
-      <p style="margin:0;font-size:14px;">Returns <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">&#123;"status":"ok"&#125;</code>. No auth required. Use for uptime monitoring.</p>
+      <p style="margin:0;font-size:14px;">Returns <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">&#123;"status":"healthy","checks":&#123;...&#125;,"version":"..."&#125;</code>, or status 503 with <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">"degraded"</code> when a binding or secret is missing. No auth required. Use for uptime monitoring.</p>
     </div>
     <div style="background:var(--card);border:1px solid var(--border);border-radius:6px;padding:12px 16px;">
       <div class="endpoint-row" style="margin-bottom:4px;">
         <span class="method method-get">GET</span>
         <span class="path">/config</span>
       </div>
-      <p style="margin:0;font-size:14px;">Returns available query names and event types. No auth required.</p>
+      <p style="margin:0;font-size:14px;">Returns available query names, periods, filter keys and event types. No auth required.</p>
+    </div>
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:6px;padding:12px 16px;">
+      <div class="endpoint-row" style="margin-bottom:4px;">
+        <span class="method method-get">GET</span>
+        <span class="path">/public-stats</span>
+      </div>
+      <p style="margin:0;font-size:14px;">Last 30 days for one site (<code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">?site=</code>): pageviews, visitors, top pages, referrers, countries, devices, daily views and bot hits. No API key; the site must be listed in <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">PUBLIC_STATS_SITES</code>.</p>
+    </div>
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:6px;padding:12px 16px;">
+      <div class="endpoint-row" style="margin-bottom:4px;">
+        <span class="method method-get">GET</span>
+        <span class="path">/admin/sites</span>
+      </div>
+      <p style="margin:0;font-size:14px;">Also <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">POST</code>, <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">DELETE</code> and <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">PATCH</code>. With <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">X-API-Key</code> it lists and edits the <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">/track</code> origin allowlist (body <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">{"{"} "origin": "https://example.com" {"}"}</code>). With an SSO session it manages the organization's sites, which are verified with a DNS TXT record at <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">_flarelytics.&lt;hostname&gt;</code> (bare hostname, no www) through <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">POST /admin/sites/verify</code>. <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">PATCH</code> sets a site's article prefix with <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">{"{"} "site": "example.com", "article_prefix": "/a/" {"}"}</code>; send null to clear it.</p>
     </div>
   </div>
+
+  <h2 id="auth">Dashboard sign-in</h2>
+  <p>The dashboard signs in through the worker and keeps a signed session cookie. The worker needs <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">SESSION_SECRET</code> and an http(s) <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">DASHBOARD_URL</code>. Serve the dashboard and the worker from one site and set <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">COOKIE_DOMAIN</code>, or browsers that block third-party cookies drop the session.</p>
+  <table class="param-table">
+    <thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td class="param-name">GET /api/auth/methods</td><td>Which sign-in this deployment offers: <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">&#123;"oidc":false,"apiKey":true&#125;</code></td></tr>
+      <tr><td class="param-name">POST /api/auth/key-login</td><td>Body <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">&#123;"key":"&lt;QUERY_API_KEY&gt;"&#125;</code> sets the session cookie. Only without OIDC (404 otherwise). 401 for a wrong key, 503 when <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">SESSION_SECRET</code> or <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">DASHBOARD_URL</code> is missing</td></tr>
+      <tr><td class="param-name">GET /api/auth/login</td><td>Starts SSO sign-in (OIDC with PKCE); the callback is <code style="font-family:var(--mono);font-size:12px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">/api/auth/oidc/callback</code></td></tr>
+      <tr><td class="param-name">GET /api/auth/me</td><td>The current user, organizations, active organization and sites</td></tr>
+      <tr><td class="param-name">POST /api/auth/switch-org</td><td>Change the active organization</td></tr>
+      <tr><td class="param-name">GET /api/auth/logout</td><td>End the session</td></tr>
+    </tbody>
+  </table>
 </Docs>

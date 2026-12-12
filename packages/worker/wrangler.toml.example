@@ -14,8 +14,15 @@ enabled = true
 # auto-creates the DNS record + cert on `wrangler deploy` when the apex is a zone
 # on this account. Put the dashboard on a sibling subdomain (app.<domain>) so the
 # session cookie (COOKIE_DOMAIN=<domain>) is first-party same-site.
+# Wrangler replaces the worker's custom-domain set on every deploy: list every
+# custom domain this worker serves here, or `wrangler deploy` detaches the ones
+# you leave out.
 # [[routes]]
 # pattern = "api.yoursite.com"
+# custom_domain = true
+#
+# [[routes]]
+# pattern = "analytics.yoursite.com"
 # custom_domain = true
 
 # Legacy dataset: every event is written here. Also read by the v0 queries.

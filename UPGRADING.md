@@ -1,5 +1,72 @@
 # Upgrading Flarelytics
 
+## 0.2.0 → next release
+
+This release is a clean-up pass: it removes things nothing used, changes a few visible names and makes dashboard sign-in explicit. Read "What breaks" before you deploy.
+
+### What breaks
+
+- **`period=180d` is gone.** Analytics Engine keeps about 90 days, so 180d never returned more than 90. The valid periods are `7d`, `14d`, `30d`, `60d` and `90d`; anything else answers 400 with a hint. Change any script, bookmark or dashboard embed that passes `180d`.
+- **Dashboard sign-in needs `DASHBOARD_URL`.** SSO login and API-key sign-in both only accept requests from the origin named in `DASHBOARD_URL`, and it must be an `http://` or `https://` URL. Without it, sign-in answers 503. Set it in `wrangler.toml` `[vars]` and redeploy:
+
+  ```toml
+  [vars]
+  DASHBOARD_URL = "https://app.yoursite.com"
+  COOKIE_DOMAIN = "yoursite.com"
+  ```
+
+  Sessions are signed with `SESSION_SECRET` (32 or more characters). Set it with `npx wrangler secret put SESSION_SECRET` if the worker doesn't have one yet; `create-flarelytics` and `setup.sh` generate it.
+- **Dashboard and worker must share a site.** Put them on subdomains of one domain and set `COOKIE_DOMAIN` to it. On different sites (`*.pages.dev` and `*.workers.dev`, for example) Safari and Chrome with third-party cookies blocked drop the session cookie.
+- **The dashboard is built for one worker.** Build it with `PUBLIC_API_BASE` set to your worker's URL. In production builds, `?worker=` is only honoured for loopback addresses such as `http://localhost:8787`.
+- **Sites owned under `www.` need migrating** (SSO deployments). Ownership is now stored under the bare hostname, and the DNS TXT record goes at `_flarelytics.<bare hostname>`. Records written under `www.` by older releases grant nothing. See "Migrating www. ownership" below.
+
+### Sign-in for self-hosters
+
+Without `OIDC_*` variables, the dashboard now signs in with your `QUERY_API_KEY` (`POST /api/auth/key-login`; `GET /api/auth/methods` tells the dashboard which form to show). With OIDC configured, key sign-in answers 404 and `X-API-Key` keeps working for programmatic access. Rotating `QUERY_API_KEY` ends every API-key session.
+
+### Removed bindings
+
+The v1 migration is paused (see [docs/archive/MIGRATION_PLAN.md](docs/archive/MIGRATION_PLAN.md)). These bindings are gone from the worker and from `wrangler.toml.example`:
+
+- D1 `DIMENSIONS`
+- Queue `ENRICH_QUEUE` and its dead-letter queue
+- R2 `ARCHIVE`
+- Analytics Engine `PERFORMANCE_EVENTS`
+
+Nothing read them. You can delete them from your `wrangler.toml`, or leave them: the worker ignores them. Resources you created for them stay in your account until you delete them. The per-family datasets (`PAGEVIEW_EVENTS`, `ENGAGEMENT_EVENTS`, `SHARE_EVENTS`, `BOT_EVENTS`, `CUSTOM_EVENTS`) remain as a pilot, and `/track` writes to them only for sites listed in `V1_EMIT_SITES`.
+
+`wrangler.toml.example` now deploys once you set `account_id` and `ALLOWED_ORIGINS` and create the `SITE_CONFIG` KV namespace (`npx wrangler kv namespace create SITE_CONFIG`, then paste its id).
+
+### Self-hosting with `create-flarelytics`
+
+`bash packages/worker/setup.sh` is now a thin wrapper that builds `create-flarelytics` from your checkout and runs it. The CLI deploys the real worker, creates the KV namespace and generates `QUERY_API_KEY`, `VISITOR_SALT` and `SESSION_SECRET`. Running it again in the same directory updates the worker and keeps your secrets, routes and extra `[vars]`. The CLI deploys the worker only; deploy the dashboard yourself (see the README) and set `DASHBOARD_URL` afterwards.
+
+### Changed names and behaviour
+
+- **Dashboard labels.** "Sessions" is now "Engaged visits", and "Conv. Rate" is now "Events per pageview". The query names (`total-sessions` and the others) are unchanged, as are their results.
+- **`top-pages-stories`** takes `?prefix=/a/`. Without it, the worker uses the site's stored `article_prefix`, which you set with `PATCH /admin/sites` (`{ "site": "example.com", "article_prefix": "/a/" }`). With neither, it answers 400. If the stored prefix can't be read it answers 503 rather than returning a wrong list.
+- **Error responses** are always JSON of the form `{ "error": "...", "hint": "..." }` (`hint` is optional). That now includes `/api/auth/login`, `/api/auth/oidc/callback` and the 401 from `/api/auth/me`. Some errors carry extra fields such as `sites` or `verification`. Status codes are unchanged. If your code parses error bodies, check it against this shape.
+- **`DELETE /admin/sites` with `X-API-Key`** keeps a site's settings unless it removed the site's last origin and no organization owns the site.
+
+### Migrating `www.` ownership
+
+SSO deployments only. Run once, from `packages/worker`, against the account that owns the `SITE_CONFIG` namespace:
+
+```bash
+node scripts/migrate-www-ownership.mjs          # dry run: prints the plan, writes nothing
+node scripts/migrate-www-ownership.mjs --apply  # performs it
+```
+
+The script deletes `www.`-form ownership keys and list entries and tells you which sites need to prove the apex again. To keep a `www.`-only site with its organization after you've confirmed the organization controls the apex, add `--grant example.com=<orgId>` to both runs. Run `node scripts/migrate-www-ownership.mjs --help` or read the header of the script for the remaining options (`--binding`, `--namespace-id`, `--config`, `--env`, `--local`).
+
+### How to upgrade
+
+- Deployed with `create-flarelytics` or `setup.sh`: run it again in the same directory with `bash packages/worker/setup.sh` from a newer checkout. Once `create-flarelytics` is published to npm (its first release hasn't happened yet), `npm create flarelytics@latest my-analytics` does the same. Then add `DASHBOARD_URL` and `COOKIE_DOMAIN` to the project's `wrangler.toml` and deploy again.
+- Deployed by hand: pull, then `cd packages/worker && npm run deploy`, and add the settings above.
+- Rebuild and redeploy the dashboard with `PUBLIC_API_BASE` set.
+
+The tracker script is served by the worker, so it updates with the worker.
+
 ## 0.1.0 → 0.2.0
 
 ### Breaking changes
