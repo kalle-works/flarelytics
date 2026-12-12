@@ -20,10 +20,13 @@ Privacy-first web analytics that runs entirely on Cloudflare. No cookies, no ext
 packages/
 ├── worker/         # CF Worker: tracking endpoint + query API
 ├── dashboard/      # Astro static site: analytics dashboard
-├── tracker/        # Lightweight client-side tracking script
+├── tracker/        # Lightweight client-side tracking script (@flarelytics/tracker)
+├── create-flarelytics/ # CLI (`npm create flarelytics`): deploys the real worker to a CF account
 ├── email-reports/  # CF Worker cron: weekly/monthly email digests
 └── landing/        # Astro static site: flarelytics.dev marketing + docs
 ```
+
+`docs/archive/` holds the paused v1 migration plan. Releases: release-please (manifest mode) opens one combined PR for tracker, worker and create-flarelytics and writes `packages/*/CHANGELOG.md`; use Conventional Commits.
 
 ## Worker Endpoints
 
@@ -73,17 +76,26 @@ npm install          # Install all workspace dependencies
 npm run dev          # Start worker + dashboard in dev mode
 npm run build        # Build all packages
 npm run test         # Run tests
+npm run check        # typecheck + test + build everywhere (what CI runs)
 ```
+
+Builds need `packages/worker/wrangler.toml` (gitignored): `cp packages/worker/wrangler.toml.example packages/worker/wrangler.toml`. Local sign-in settings: `packages/worker/.dev.vars.example` (see CONTRIBUTING.md).
 
 ## Deployment
 
 ```bash
+npm create flarelytics@latest my-analytics   # self-hosters; first release not yet published
+bash packages/worker/setup.sh                # same CLI, built from a checkout (project in packages/worker/self-host)
+
 cd packages/worker
-npm run deploy       # builds the tracker bundle, then wrangler deploy
+npm run deploy       # manual path: builds the tracker bundle, then wrangler deploy
 
 cd packages/dashboard
-npx wrangler pages deploy dist  # Deploy dashboard
+PUBLIC_API_BASE=https://api.example.com npm run build   # the build is bound to one worker
+npx wrangler pages deploy dist --project-name <name>    # CI: deploy-dashboard.yml
 ```
+
+The CLI deploys only the worker and does not set `DASHBOARD_URL` or `COOKIE_DOMAIN`; a self-hoster adds them to the worker's `wrangler.toml` and redeploys. Dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `?worker=` is honoured only for loopback origins in production dashboard builds.
 
 ## Environment Variables
 
@@ -106,6 +118,7 @@ DATASET_NAME = "my-site"
 - `CF_API_TOKEN` — Cloudflare API token with Analytics Engine read access
 - `CF_ACCOUNT_ID` — Your Cloudflare account ID
 - `VISITOR_SALT` — Secret pepper for the visitor hash; falls back to `QUERY_API_KEY` if unset
+- `SESSION_SECRET` — Signs dashboard session cookies (SSO and API-key sign-in); required for sign-in
 
 ## Analytics Engine Schema
 
@@ -156,7 +169,7 @@ All queries must include `AND blob10 = '${site}'` to scope to a single site.
 
 **Bot reporting:** `bot-hits`, `bot-hits-total`, `bot-pages`, `bot-daily`, `bot-countries`
 
-Periods: `7d`, `14d`, `30d`, `60d`, `90d`
+Periods: `7d`, `14d`, `30d`, `60d`, `90d` (Analytics Engine keeps about 90 days; other values return 400). Error bodies are `{ error, hint? }`. The dashboard labels `total-sessions` "Engaged visits".
 
 ## v1 Queries (Kiiru pilot)
 
