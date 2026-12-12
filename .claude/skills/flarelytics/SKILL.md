@@ -30,14 +30,17 @@ Ask the user:
 If they don't have a worker yet, tell them to deploy first:
 
 ```bash
-git clone https://github.com/kalle-works/flarelytics.git
-cd flarelytics/packages/worker
-# Edit wrangler.toml: set account_id and ALLOWED_ORIGINS to include your site
-npx wrangler deploy
-npx wrangler secret put QUERY_API_KEY
-npx wrangler secret put CF_API_TOKEN
-npx wrangler secret put CF_ACCOUNT_ID
+npm create flarelytics@latest my-analytics
 ```
+
+It asks for the Cloudflare account, worker name, dataset, site origins and an API token (Account > Account Analytics > Read), creates the KV namespace, sets the secrets, deploys, and prints the tracker snippet and the API key once. Until `create-flarelytics` is published to npm, run the same CLI from a checkout:
+
+```bash
+git clone https://github.com/kalle-works/flarelytics.git
+bash flarelytics/packages/worker/setup.sh
+```
+
+The CLI deploys the worker only. The dashboard is a separate static site, see the README.
 
 Verify the worker is up before continuing:
 
@@ -102,30 +105,22 @@ script-src 'self' WORKER_URL;
 connect-src 'self' WORKER_URL;
 ```
 
-**Coming soon — `data-emit-canonical`:** A future tracker version will support
-`data-emit-canonical="true"` to emit the page's `<link rel="canonical">` URL
-on each event. The worker already accepts this field (Phase 0.5 pilot for
-content-level analytics like Distribution Loop) but the served `/tracker.js`
-does not yet emit it. When it ships, sites with canonical tags will get
-content-level aggregation across translations and URL renames automatically.
+**Optional `data-emit-canonical`:** adds the page's normalized canonical URL (from `<link rel="canonical">`, else the page URL) to pageview events. It feeds the v1 pilot queries and is not needed for the standard dashboard.
 
 ---
 
 ## Step 4: Allow the origin
 
-The worker only accepts events from origins in `ALLOWED_ORIGINS` (`wrangler.toml`). Check if the site's origin is already listed.
+The worker only accepts events from origins in `ALLOWED_ORIGINS` (the worker's `wrangler.toml`) or in the runtime list. Check if the site's origin is already listed.
 
-If not, add it and redeploy:
-
-```toml
-# packages/worker/wrangler.toml
-[vars]
-ALLOWED_ORIGINS = "https://yoursite.com,http://localhost:4321"
-```
+If not, add it at runtime (no redeploy):
 
 ```bash
-cd packages/worker && npx wrangler deploy
+curl -X POST "WORKER_URL/admin/sites" -H "X-API-Key: QUERY_API_KEY" \
+  -H "Content-Type: application/json" -d '{"origin":"https://yoursite.com"}'
 ```
+
+or edit `ALLOWED_ORIGINS` in the deploy project's `wrangler.toml` and run `npx wrangler deploy` there (or run the CLI again).
 
 ---
 
@@ -138,7 +133,7 @@ curl "WORKER_URL/query?q=daily-views&period=7d&site=HOSTNAME" \
   -H "X-API-Key: QUERY_API_KEY"
 ```
 
-`HOSTNAME` = bare hostname, e.g. `yoursite.com` (no `https://`).
+`HOSTNAME` = bare hostname, e.g. `yoursite.com` (no `https://`, no `www.`; events from `www.yoursite.com` are stored as `yoursite.com`). Valid periods: `7d`, `14d`, `30d`, `60d`, `90d`.
 
 Expected: `{"data":[{"date":"...","views":1}]}`
 
@@ -208,12 +203,9 @@ See `.claude/skills/flarelytics/references/queries.md` for the full list of 43 q
 
 Tell the user:
 
-> Analytics are live. View your dashboard at https://flarelytics-dashboard.pages.dev
+> Analytics are live. Data shows up in queries within about 30 seconds.
 >
-> Enter:
-> - **Worker URL:** `WORKER_URL`
-> - **API Key:** your `QUERY_API_KEY`
-> - **Site:** `HOSTNAME`
+> To use the dashboard, build and deploy `packages/dashboard` with `PUBLIC_API_BASE=WORKER_URL`, set `DASHBOARD_URL` and `COOKIE_DOMAIN` on the worker, and sign in with your `QUERY_API_KEY` (steps in the repo README). On the hosted deployment, sign in with SSO at app.flarelytics.dev.
 
 ---
 

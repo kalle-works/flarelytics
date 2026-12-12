@@ -1,9 +1,11 @@
 # Flarelytics Query Reference
 
 43 queries via `GET /query?q=<name>&period=<period>&site=<hostname>`
-Auth: `X-API-Key: <QUERY_API_KEY>` header required.
+Auth: `X-API-Key: <QUERY_API_KEY>` header (or a dashboard session cookie).
 
-**Periods:** `7d`, `14d`, `30d`, `60d`, `90d`, `180d`
+**Periods:** `7d`, `14d`, `30d`, `60d`, `90d` (Analytics Engine keeps about 90 days; other values return 400)
+
+Errors are JSON: `{ "error": "...", "hint": "..." }`. A dashboard session cookie also authorizes `/query` for the sites its organization owns.
 
 ## Public Stats (no API key)
 
@@ -15,13 +17,12 @@ Auth: `X-API-Key: <QUERY_API_KEY>` header required.
 |---|---|---|
 | `top-pages` | | Most viewed pages |
 | `top-pages-visitors` | | Top pages with views + unique visitor counts |
-| `top-pages-stories` | `prefix` (e.g. `/a/`; defaults to the site's stored `article_prefix`, 400 if neither) | Top pages under the article path prefix, with views and unique visitors |
+| `top-pages-stories` | `?prefix=/a/` | Top pages under an article path prefix, with views and unique visitors. Without `prefix` it uses the site's stored `article_prefix` (set with `PATCH /admin/sites`), else 400 |
 | `daily-views` | | Pageviews per day |
 | `daily-unique-visitors` | | Unique visitors per day |
 | `total-pageviews` | | Total pageviews in the period |
 | `total-visitors` | | Total unique visitors in the period |
-| `new-vs-returning` | | New vs returning visitors |
-| `total-sessions` | | Total sessions in period (based on timing events) |
+| `total-sessions` | | Count of `timing` events (one per visible page period after >1s dwell). The dashboard shows it as "Engaged visits" |
 
 ## Referrers & Acquisition
 
@@ -111,9 +112,11 @@ Each event stores:
 | `blob4` | Event name (`pageview`, `timing`, `scroll_depth`, `bot_hit`, custom) |
 | `blob5` | Event properties (pipe-separated) |
 | `blob6–8` | UTM source, medium, campaign |
-| `blob9` | Visitor hash (daily-rotating SHA-256 of IP+UA+date) |
+| `blob9` | Visitor hash (daily-rotating HMAC-SHA256 of IP+UA+site+date, 16 hex chars) |
 | `blob10` | Site hostname — required in all WHERE clauses |
 | `blob11` | Device type |
 | `blob12` | Browser name |
+| `blob13` | Operating system |
 | `double1` | Event count (always 1) |
 | `double2` | Time on page seconds (timing events only) |
+| `double3` | Revenue/conversion value (0 unless `value` is sent) |
