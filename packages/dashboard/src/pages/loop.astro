@@ -118,7 +118,7 @@ const apiBase = import.meta.env.PUBLIC_API_BASE || 'https://api.flarelytics.dev'
   function $(id) { return document.getElementById(id); }
 
   var LOOP_PERIODS = ['7d', '14d', '30d'];
-  var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '');
+  var WORKER = resolveWorkerOrigin(new URLSearchParams(location.search).get('worker'), window.FLARELYTICS_API_BASE || '', import.meta.env.DEV);
   var urlState = parseUrlState(location.search, LOOP_PERIODS);
   var sites = [];
   var current = 0;

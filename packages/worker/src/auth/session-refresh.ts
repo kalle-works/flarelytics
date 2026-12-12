@@ -61,6 +61,9 @@ export async function maybeRefreshSession(
   _request: Request, env: RefreshEnv, session: SessionPayload | null,
 ): Promise<{ session: SessionPayload | null; cookieHeader: string | null }> {
   if (!session) return { session, cookieHeader: null };
+  // API-key sessions have no OIDC identity or refresh token: there is nothing
+  // to refresh, and a provider round-trip must never rewrite their claims.
+  if (session.kind === 'api_key') return { session, cookieHeader: null };
 
   const now = Math.floor(Date.now() / 1000);
   const lastRefresh = session.orgs_refreshed_at || session.iat || 0;

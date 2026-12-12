@@ -19,6 +19,7 @@ import { corsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
 import { timingSafeEqual, hmacSha256, bytesToHex } from './auth/crypto';
 import { bareHostname, isSqlSafeHostname } from './hostname';
+import { readCappedBody } from './read-body';
 
 // Kiiru pilot: dual-emit allowlist for the v1 per-family datasets. Other sites
 // write only to the legacy dataset. The wider v1 migration is paused (see
@@ -226,40 +227,6 @@ async function resolveCanonical(
     }
   }
   return { hash: '', inferred: true };
-}
-
-/**
- * Read the request body up to `maxBytes`, checking `Content-Length` first (a
- * cheap rejection before reading anything) and then the actual byte stream
- * (so a missing/understated Content-Length can't bypass the cap). Returns
- * `null` when the body exceeds the cap.
- */
-async function readCappedBody(request: Request, maxBytes: number): Promise<string | null> {
-  const contentLength = request.headers.get('Content-Length');
-  if (contentLength && Number(contentLength) > maxBytes) return null;
-
-  if (!request.body) return request.text();
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      try { await reader.cancel(); } catch { /* already closing */ }
-      return null;
-    }
-    chunks.push(value);
-  }
-  const buf = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    buf.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(buf);
 }
 
 export async function handleTrack(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
