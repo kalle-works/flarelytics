@@ -341,30 +341,28 @@ const comparison: Array<{ feature: string; values: [string, string, string, stri
   <section class="section container" id="setup" aria-labelledby="setup-title">
     <h2 id="setup-title">Set up in three steps</h2>
     <p class="lede">
-      You need a Cloudflare account and Node.js. For a guided setup, run <code>bash setup.sh</code> in
-      <code>packages/worker</code>. It asks for each value, creates the resources, sets the secrets and deploys.
+      You need a Cloudflare account and Node.js 22 or newer. The setup CLI creates the KV namespace,
+      generates the secrets, deploys the Worker and checks <code>/health</code>.
     </p>
     <ol class="steps">
       <li class="step">
-        <div class="step-head">Deploy the Worker<p>Fill in account_id and ALLOWED_ORIGINS, and create the resources wrangler.toml lists.</p></div>
+        <div class="step-head">Deploy the Worker<p>It asks for your account, site origins and an Analytics Engine read token.</p></div>
         <div class="code-block">
           <div class="code-body">
             <div>git clone {REPO}.git</div>
-            <div>cd flarelytics &amp;&amp; npm install</div>
-            <div>cd packages/worker</div>
-            <div>cp wrangler.toml.example wrangler.toml</div>
-            <div>npm run deploy <span class="code-comment"># builds the tracker, then wrangler deploy</span></div>
+            <div>cd flarelytics</div>
+            <div>bash packages/worker/setup.sh</div>
+            <div>&nbsp;</div>
+            <div class="code-comment"># once create-flarelytics is published:</div>
+            <div>npm create flarelytics@latest my-analytics</div>
           </div>
         </div>
       </li>
       <li class="step">
-        <div class="step-head">Add the secrets<p>The API token needs Analytics Engine read access.</p></div>
+        <div class="step-head">Save the API key<p>The CLI prints it once. It is your <code>X-API-Key</code> and your dashboard sign-in.</p></div>
         <div class="code-block">
           <div class="code-body">
-            <div>npx wrangler secret put QUERY_API_KEY</div>
-            <div>npx wrangler secret put CF_API_TOKEN</div>
-            <div>npx wrangler secret put CF_ACCOUNT_ID</div>
-            <div>npx wrangler secret put VISITOR_SALT</div>
+            <div>curl https://your-worker.workers.dev/health</div>
           </div>
         </div>
       </li>
@@ -378,8 +376,8 @@ const comparison: Array<{ feature: string; values: [string, string, string, stri
       </li>
     </ol>
     <p class="setup-foot">
-      Prefer npm? <code>npm install @flarelytics/tracker</code> works too.
-      <a href="/docs/getting-started">Full setup guide</a>
+      Prefer to bundle it? <code>npm install @flarelytics/tracker</code> works once the package is published.
+      <a href="/docs/getting-started">Full setup guide</a>, including the dashboard.
     </p>
   </section>
 

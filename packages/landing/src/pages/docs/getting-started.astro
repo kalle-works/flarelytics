@@ -1,14 +1,13 @@
 ---
 import Docs from '../../layouts/Docs.astro';
 
-
 const toc = [
     { href: '#prerequisites', label: 'Prerequisites' },
-    { href: '#configure', label: 'Clone & configure' },
-    { href: '#deploy', label: 'Deploy worker' },
+    { href: '#deploy', label: 'Deploy the worker' },
+    { href: '#manual', label: 'Deploy by hand' },
     { href: '#tracking-script', label: 'Add tracking script' },
     { href: '#verify', label: 'Verify it works' },
-    { href: '#dashboard', label: 'View dashboard' },
+    { href: '#dashboard', label: 'Deploy the dashboard' },
     { href: '#data-retention', label: 'Data retention' },
 ];
 ---
@@ -20,87 +19,76 @@ const toc = [
   toc={toc}
 >
   <h1>Getting Started</h1>
-  <p>Deploy Flarelytics on Cloudflare in about 5 minutes. You'll need a Cloudflare account and Node.js.</p>
+  <p>Deploy Flarelytics on your own Cloudflare account. The worker takes about five minutes. The dashboard is a second, optional step that needs a domain you control.</p>
 
   <h2 id="prerequisites">Prerequisites</h2>
   <ul>
-    <li>A Cloudflare account (free tier works)</li>
-    <li>Node.js 20 or later</li>
-    <li>Wrangler CLI — <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">npm install -g wrangler</code></li>
-    <li>Cloudflare Analytics Engine enabled (available on all plans)</li>
+    <li>A Cloudflare account (the free tier works) with a <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">workers.dev</code> subdomain</li>
+    <li>Node.js 22 or newer</li>
+    <li>A Cloudflare API token with <strong>Account &gt; Account Analytics &gt; Read</strong>, created at <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">dash.cloudflare.com/profile/api-tokens</a>. The worker uses it to read your data back.</li>
   </ul>
-  <p>Log in to Wrangler before starting:</p>
+  <p>You don't need to install wrangler. The setup CLI runs a pinned version and offers to log you in.</p>
+
+  <h2 id="deploy">Deploy the worker</h2>
+  <p>The setup CLI asks for your Cloudflare account, a worker name, a dataset name, your site origins (for example <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">https://mysite.com</code>) and the API token. It creates the KV namespace, sets the secrets, deploys, and checks <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">/health</code>.</p>
   <div class="code-block">
     <div class="code-header">
+      <div class="code-label">from a checkout</div>
     </div>
     <div class="code-body">
-      <div>wrangler login</div>
+      <div>git clone https://github.com/kalle-works/flarelytics</div>
+      <div>cd flarelytics</div>
+      <div>bash packages/worker/setup.sh</div>
     </div>
   </div>
+  <p>The CLI is also released as an npm package, <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">create-flarelytics</code>. Once the first release is published, you can skip the clone:</p>
+  <div class="code-block">
+    <div class="code-header">
+      <div class="code-label">npm</div>
+    </div>
+    <div class="code-body">
+      <div>npm create flarelytics@latest my-analytics</div>
+    </div>
+  </div>
+  <p>At the end it prints your tracker snippet and an API key. The key is shown once. Save it: it is your <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">X-API-Key</code> for queries and the password for the dashboard. Run the same command again later to update the worker; your secrets are kept.</p>
 
-  <h2 id="configure">Clone & configure</h2>
+  <h2 id="manual">Deploy by hand</h2>
+  <p>If you'd rather run wrangler yourself:</p>
   <div class="code-block">
     <div class="code-header">
     </div>
     <div class="code-body">
       <div>git clone https://github.com/kalle-works/flarelytics</div>
-      <div>cd flarelytics</div>
-      <div>npm install</div>
-      <div>&nbsp;</div>
-      <div>cp packages/worker/wrangler.toml.example packages/worker/wrangler.toml</div>
-    </div>
-  </div>
-  <p>Edit <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">packages/worker/wrangler.toml</code> with your values:</p>
-  <div class="code-block">
-    <div class="code-header">
-      <div class="code-label">wrangler.toml</div>
-    </div>
-    <div class="code-body">
-      <div>name = <span class="code-string">"my-site-analytics"</span></div>
-      <div>account_id = <span class="code-string">"your-cf-account-id"</span></div>
-      <div>&nbsp;</div>
-      <div>[[analytics_engine_datasets]]</div>
-      <div>binding = <span class="code-string">"ANALYTICS"</span></div>
-      <div>dataset = <span class="code-string">"my-site"</span></div>
-      <div>&nbsp;</div>
-      <div>[vars]</div>
-      <div>ALLOWED_ORIGINS = <span class="code-string">"https://mysite.com"</span></div>
-      <div>DATASET_NAME = <span class="code-string">"my-site"</span></div>
-    </div>
-  </div>
-  <div class="note">
-    <strong>Tip</strong><br />
-    Find your <code style="font-family:var(--mono);font-size:12px;">account_id</code> on the Cloudflare dashboard under Workers &amp; Pages — it's in the right sidebar on the overview page.
-  </div>
-
-  <h2 id="deploy">Deploy worker</h2>
-  <div class="code-block">
-    <div class="code-header">
-    </div>
-    <div class="code-body">
+      <div>cd flarelytics &amp;&amp; npm install</div>
       <div>cd packages/worker</div>
-      <div>npm run deploy</div>
+      <div>cp wrangler.toml.example wrangler.toml</div>
+      <div>npx wrangler kv namespace create SITE_CONFIG <span class="code-comment"># paste the id into wrangler.toml</span></div>
     </div>
   </div>
-  <p>After deploy, set the three required secrets:</p>
+  <p>In <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">wrangler.toml</code>, set <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">account_id</code> (the right sidebar of the Workers &amp; Pages overview) and <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">ALLOWED_ORIGINS</code>. Then deploy and set the secrets:</p>
   <div class="code-block">
     <div class="code-header">
     </div>
     <div class="code-body">
-      <div><span class="code-comment"># Random string — used to authenticate the dashboard and /query API</span></div>
+      <div>npm run deploy <span class="code-comment"># builds the tracker bundle, then wrangler deploy</span></div>
+      <div>&nbsp;</div>
+      <div><span class="code-comment"># Random string: API access and dashboard sign-in</span></div>
       <div>npx wrangler secret put QUERY_API_KEY</div>
       <div>&nbsp;</div>
-      <div><span class="code-comment"># Cloudflare API token (Account > Account Analytics > Read)</span></div>
+      <div><span class="code-comment"># Cloudflare API token (Account &gt; Account Analytics &gt; Read)</span></div>
       <div>npx wrangler secret put CF_API_TOKEN</div>
       <div>&nbsp;</div>
-      <div><span class="code-comment"># Your Cloudflare account ID (same as in wrangler.toml)</span></div>
+      <div><span class="code-comment"># Your Cloudflare account ID</span></div>
       <div>npx wrangler secret put CF_ACCOUNT_ID</div>
+      <div>&nbsp;</div>
+      <div><span class="code-comment"># Random, 32+ characters: signs dashboard sessions</span></div>
+      <div>npx wrangler secret put SESSION_SECRET</div>
     </div>
   </div>
-  <p>Create the <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">CF_API_TOKEN</code> at <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">dash.cloudflare.com/profile/api-tokens</a>. Permissions required: <strong>Account &gt; Account Analytics &gt; Read</strong>.</p>
+  <p><code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">VISITOR_SALT</code> is optional. Without it the visitor hash is keyed with <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">QUERY_API_KEY</code>, so rotating that key changes every hash from then on.</p>
 
   <h2 id="tracking-script">Add tracking script</h2>
-  <p>Add one script tag to your site's <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">&lt;head&gt;</code>. The script is auto-configured — no parameters needed.</p>
+  <p>Add one script tag to your site's <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">&lt;head&gt;</code>. The worker serves a script that already knows its own address.</p>
   <div class="code-block">
     <div class="code-header">
       <div class="code-label">HTML</div>
@@ -109,15 +97,7 @@ const toc = [
       <div><span class="code-string">&lt;script defer src="https://my-site-analytics.workers.dev/tracker.js"&gt;&lt;/script&gt;</span></div>
     </div>
   </div>
-  <p>Replace <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">my-site-analytics</code> with your worker name. If you prefer npm:</p>
-  <div class="code-block">
-    <div class="code-header">
-      <div class="code-label">npm</div>
-    </div>
-    <div class="code-body">
-      <div>npm install @flarelytics/tracker</div>
-    </div>
-  </div>
+  <p>Replace the host with your worker's URL. To bundle the tracker instead, install <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">@flarelytics/tracker</code> once its first release is published; see its README for the options.</p>
   <p>Enable scroll depth tracking (opt-in, uses IntersectionObserver):</p>
   <div class="code-block">
     <div class="code-header">
@@ -125,10 +105,10 @@ const toc = [
     </div>
     <div class="code-body">
       <div><span class="code-string">&lt;script defer src="https://my-site-analytics.workers.dev/tracker.js"</span></div>
-      <div><span class="code-string">  data-scroll-depth="true"&gt;&lt;/script&gt;</span></div>
+      <div><span class="code-string">  data-scroll-depth&gt;&lt;/script&gt;</span></div>
     </div>
   </div>
-  <p>Pageviews, outbound link clicks, and time-on-page are tracked automatically — including client-side navigation in single-page apps, where a route change fires a pageview without a full reload. The tracker also skips sending anything on <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">localhost</code>/<code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">127.0.0.1</code>/<code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">file://</code> by default, so local dev doesn't pollute production data. Both are opt-out/opt-in via attributes:</p>
+  <p>Pageviews, outbound link clicks, and time-on-page are tracked automatically, including client-side navigation in single-page apps, where a route change fires a pageview without a full reload. The tracker sends nothing from <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">localhost</code>, <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">127.0.0.1</code>, <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">[::1]</code> or <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">file:</code> pages by default, so local development doesn't pollute production data. Attributes change both behaviours:</p>
   <div class="code-block">
     <div class="code-header">
       <div class="code-label">HTML</div>
@@ -149,28 +129,45 @@ const toc = [
     <div class="code-body">
       <div><span class="code-comment"># Health check</span></div>
       <div>curl https://my-site-analytics.workers.dev/health</div>
-      <div><span class="code-comment"># {"{"}  "status": "ok"  {"}"}</span></div>
+      <div><span class="code-comment"># {"{"} "status": "healthy", "checks": {"{"} ... {"}"}, "version": "..." {"}"}</span></div>
       <div>&nbsp;</div>
       <div><span class="code-comment"># Query top pages (last 7 days)</span></div>
       <div>curl -H <span class="code-string">"X-API-Key: your-query-api-key"</span> \</div>
-      <div>  <span class="code-string">"https://my-site-analytics.workers.dev/query?q=top-pages&period=7d&site=mysite.com"</span></div>
+      <div>  <span class="code-string">"https://my-site-analytics.workers.dev/query?q=top-pages&amp;period=7d&amp;site=mysite.com"</span></div>
     </div>
   </div>
-  <p>Visit any page on your site, wait a few seconds, then run the query. You should see your path in the results.</p>
+  <p>Visit any page on your site, wait about 30 seconds, then run the query. You should see your path in the results. Use the bare hostname for <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">site</code>, without <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">www.</code>.</p>
 
-  <h2 id="dashboard">View dashboard</h2>
-  <p>Deploy the dashboard alongside your worker:</p>
+  <h2 id="dashboard">Deploy the dashboard</h2>
+  <p>The setup CLI deploys the worker only. The dashboard is a static site that you build for your worker and host on Cloudflare Pages. It signs in with a session cookie set by the worker, so the two need to be on the same site: if the dashboard is on <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">pages.dev</code> and the worker on <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">workers.dev</code>, Safari and Chrome with third-party cookies blocked drop the cookie and sign-in fails. Use two subdomains of a domain you control, for example <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">api.yoursite.com</code> for the worker and <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">app.yoursite.com</code> for the dashboard.</p>
+  <p>1. Serve the worker on its domain, and tell it where the dashboard lives. In the worker's <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">wrangler.toml</code> (in the CLI's project directory if you used the CLI), then deploy again:</p>
+  <div class="code-block">
+    <div class="code-header">
+      <div class="code-label">wrangler.toml</div>
+    </div>
+    <div class="code-body">
+      <div>[[routes]]</div>
+      <div>pattern = <span class="code-string">"api.yoursite.com"</span></div>
+      <div>custom_domain = true</div>
+      <div>&nbsp;</div>
+      <div>[vars]</div>
+      <div>DASHBOARD_URL = <span class="code-string">"https://app.yoursite.com"</span></div>
+      <div>COOKIE_DOMAIN = <span class="code-string">"yoursite.com"</span></div>
+    </div>
+  </div>
+  <p>2. Build the dashboard against that worker and deploy it, then add <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">app.yoursite.com</code> as a custom domain of the Pages project:</p>
   <div class="code-block">
     <div class="code-header">
     </div>
     <div class="code-body">
       <div>cd packages/dashboard</div>
-      <div>npm run build</div>
-      <div>npx wrangler pages deploy dist</div>
+      <div>PUBLIC_API_BASE=https://api.yoursite.com npm run build</div>
+      <div>npx wrangler pages deploy dist --project-name my-analytics-dashboard</div>
     </div>
   </div>
-  <p>Open the dashboard URL from the deploy output and enter your <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">QUERY_API_KEY</code> when prompted. The dashboard works with multiple sites — use the site switcher to toggle between them.</p>
+  <p>Open the dashboard and sign in with your <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">QUERY_API_KEY</code>. The worker checks the key and sets a signed session cookie, so the browser never stores the key. You can add and remove sites from the dashboard once you're signed in, and switch between them with the site switcher.</p>
+  <p>The build is tied to one worker through <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">PUBLIC_API_BASE</code>. In production builds, <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">?worker=</code> is only honoured for local workers such as <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">http://localhost:8787</code>. If the worker has <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">OIDC_*</code> variables set, the dashboard offers SSO instead of the key form.</p>
 
   <h2 id="data-retention">Data retention</h2>
-  <p>Event data lives entirely in Cloudflare Analytics Engine — Flarelytics has no database of its own and applies no additional retention logic on top. Analytics Engine keeps written data for <a href="https://developers.cloudflare.com/analytics/analytics-engine/limits/" target="_blank" rel="noopener">three months</a>, after which it's automatically removed. If you need longer retention, export query results on a schedule (the email reports worker is one way to do this) and store them yourself.</p>
+  <p>Event data lives entirely in Cloudflare Analytics Engine. Flarelytics has no database of its own and applies no additional retention logic on top. Analytics Engine keeps written data for <a href="https://developers.cloudflare.com/analytics/analytics-engine/limits/" target="_blank" rel="noopener">three months</a>, then removes it, which is why the longest query period is <code style="font-family:var(--mono);font-size:13px;background:#f5f4f2;padding:1px 5px;border-radius:3px;">90d</code>. If you need longer retention, export query results on a schedule (the email reports worker is one way to do this) and store them yourself.</p>
 </Docs>
