@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   PENDING_API_KEY,
@@ -27,6 +27,7 @@ describe('runDeploy', () => {
   let dir: string;
   let projectDir: string;
   let workerBundle: string;
+  let dashboardAssets: string;
   let fetched: string[];
   let events: string[];
 
@@ -48,10 +49,21 @@ describe('runDeploy', () => {
     projectDir = join(dir, 'project');
     workerBundle = join(dir, 'bundle.js');
     writeFileSync(workerBundle, 'export default { fetch() {} };');
+    dashboardAssets = join(dir, 'dashboard');
+    writeDashboard({ 'index.html': 'dashboard', '_astro/app.1111.js': 'app' });
     fetched = [];
     events = [];
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Replaces the "prebuilt" dashboard the CLI ships with these files. */
+  function writeDashboard(files: Record<string, string>) {
+    rmSync(dashboardAssets, { recursive: true, force: true });
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dashboardAssets, path)), { recursive: true });
+      writeFileSync(join(dashboardAssets, path), content);
+    }
+  }
 
   const deps = (run: CommandRunner) => ({
     run,
@@ -62,6 +74,7 @@ describe('runDeploy', () => {
     sleep: async () => {},
     workerBundle,
     workerVersion: '9.8.7',
+    dashboardAssets,
     guard: loggingGuard(),
   });
 
@@ -111,6 +124,7 @@ describe('runDeploy', () => {
     const deployCall = calls[2];
     expect(deployCall.toml).toContain(`id = "${KV_ID}"`);
     expect(deployCall.bundle).toBe('export default { fetch() {} };');
+    expect(deployCall.dashboard).toEqual({ '_astro/app.1111.js': 'app', 'index.html': 'dashboard' });
     expect(deployCall.secrets).toEqual({ QUERY_API_KEY: 'k', CF_API_TOKEN: 't' });
     // Readable only by the user, outside the project directory, and gone after the deploy.
     expect(deployCall.secretsMode).toBe(0o600);
@@ -131,6 +145,17 @@ describe('runDeploy', () => {
     });
     expect(fetched).toEqual([`${URL_}/health`]);
     expect(result).toMatchObject({ url: URL_, health: { ok: true }, settings: { kvNamespaceIds: { SITE_CONFIG: KV_ID } } });
+  });
+
+  // Asset names carry content hashes: merging builds would keep uploading
+  // every dashboard ever shipped.
+  it('replaces the dashboard on a re-run, so wrangler uploads exactly the build this CLI ships', async () => {
+    const first = fakeWrangler(projectDir);
+    const { settings } = await runDeploy(input(), deps(first.run));
+    writeDashboard({ 'index.html': 'dashboard v2', '_astro/app.2222.js': 'app v2' });
+    const second = fakeWrangler(projectDir);
+    await runDeploy(input({ settings, secrets: {} }), deps(second.run));
+    expect(second.calls.at(-1)!.dashboard).toEqual({ '_astro/app.2222.js': 'app v2', 'index.html': 'dashboard v2' });
   });
 
   it('reuses a KV namespace with the expected title instead of creating a second one', async () => {

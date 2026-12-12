@@ -3,7 +3,7 @@
  * replaced at their boundaries.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,11 +68,14 @@ describe('main', () => {
     projectDir = join(dir, 'project');
     files = {
       workerBundle: join(dir, 'bundle.js'),
+      dashboardAssets: join(dir, 'dashboard'),
       workerMeta: join(dir, 'meta.json'),
       exampleToml: EXAMPLE_TOML,
       packageJson: join(dir, 'package.json'),
     };
     writeFileSync(files.workerBundle, 'export default { fetch() {} };');
+    mkdirSync(files.dashboardAssets);
+    writeFileSync(join(files.dashboardAssets, 'index.html'), '<!doctype html>');
     writeFileSync(files.workerMeta, '{"workerVersion":"1.0.0"}');
     writeFileSync(files.packageJson, '{"version":"0.1.0"}');
     exitLog = [];
@@ -128,11 +131,13 @@ describe('main', () => {
     return run;
   }
 
-  it('deploys a new project, shows the new API key once and keeps no copy of it', async () => {
+  it('deploys a new project, shows the dashboard URL and the new API key once and keeps no copy of it', async () => {
     const { shown, calls } = await deployNewProject();
     const key = calls.find((c) => c.args[0] === 'deploy')!.secrets!.QUERY_API_KEY;
 
     expect(finalNote(shown)).toContain(key);
+    // The worker serves the dashboard at its root.
+    expect(finalNote(shown)).toMatch(new RegExp(`Dashboard\\S*\\s+${WORKER_URL.replace(/\./g, '\\.')}/\\s`));
     expect(existsSync(join(projectDir, PENDING_API_KEY))).toBe(false);
     expect(exitLog).toEqual([]);
   });

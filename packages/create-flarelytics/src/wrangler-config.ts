@@ -18,6 +18,16 @@ import {
 
 /** Where the prebuilt worker lives inside a generated project. */
 export const WORKER_MAIN = 'worker/index.js';
+/**
+ * Where the prebuilt dashboard lives inside a generated project. The worker
+ * serves it as static assets, so dashboard and API share one origin.
+ */
+export const DASHBOARD_ASSETS_DIR = 'dashboard';
+/**
+ * Vars the CLI sets on every generated project, whatever the user edited:
+ * the worker serves the dashboard, so its own origin is the dashboard origin.
+ */
+export const CLI_VARS = { DASHBOARD_ORIGIN_MODE: 'same-origin' } as const;
 /** The dataset the v0 queries read; its name is the user's DATASET_NAME. */
 export const PRIMARY_DATASET_BINDING = 'ANALYTICS';
 /** First line of every generated wrangler.toml; marks a directory the CLI may update. */
@@ -108,6 +118,13 @@ export function renderWranglerToml(base: BaseConfig, settings: ProjectSettings):
   };
   if (base.compatibility_flags) config.compatibility_flags = base.compatibility_flags;
   if (base.observability) config.observability = base.observability;
+  // Files in dashboard/ are served before the worker runs; any other path,
+  // including every worker route, reaches the worker. No binding: the worker
+  // never reads the assets itself. not_found_handling stays at its default
+  // ("none"): "single-page-application" would, from compatibility date
+  // 2025-04-01 on (assets_navigation_prefers_asset_serving), answer top-level
+  // navigations such as /api/auth/login with index.html instead of the worker.
+  config.assets = { directory: DASHBOARD_ASSETS_DIR };
   config.workers_dev = settings.workersDev ?? true;
   if (settings.previewUrls !== undefined) config.preview_urls = settings.previewUrls;
   if (settings.routes && settings.routes.length > 0) config.routes = settings.routes;
@@ -128,14 +145,15 @@ export function renderWranglerToml(base: BaseConfig, settings: ProjectSettings):
     ...settings.extraVars,
     ALLOWED_ORIGINS: settings.allowedOrigins.join(','),
     DATASET_NAME: settings.datasetName,
+    ...CLI_VARS,
   };
 
   return [
     GENERATED_MARKER,
-    '# Re-running create-flarelytics in this directory updates the worker and',
-    '# regenerates this file. It keeps name, account_id, the ANALYTICS dataset,',
-    '# KV namespace ids, routes, workers_dev, preview_urls and vars; other edits',
-    '# are replaced.',
+    '# Re-running create-flarelytics in this directory updates the worker and the',
+    '# dashboard (worker/ and dashboard/ are replaced) and regenerates this file.',
+    '# It keeps name, account_id, the ANALYTICS dataset, KV namespace ids, routes,',
+    '# workers_dev, preview_urls and vars; other edits are replaced.',
     '#',
     '# Secrets (QUERY_API_KEY, VISITOR_SALT, SESSION_SECRET, CF_API_TOKEN,',
     '# CF_ACCOUNT_ID) live in Cloudflare: `npx wrangler secret list`.',
@@ -176,6 +194,7 @@ export function readProjectSettings(toml: string, base: BaseConfig): Parsed<Proj
   if (!origins.ok) return invalid('ALLOWED_ORIGINS', origins.error);
   delete vars.ALLOWED_ORIGINS;
   delete vars.DATASET_NAME;
+  for (const key of Object.keys(CLI_VARS)) delete vars[key];
   // Vars the example still defines are refreshed from the new example.
   for (const key of Object.keys(base.vars)) delete vars[key];
 

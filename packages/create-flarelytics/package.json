@@ -10,16 +10,18 @@
     "dist/index.js",
     "dist/worker/index.js",
     "dist/worker/meta.json",
-    "dist/worker/wrangler.toml.example"
+    "dist/worker/wrangler.toml.example",
+    "dist/dashboard"
   ],
   "scripts": {
-    "build": "tsup && node scripts/build-worker.mjs",
+    "build": "tsup && node scripts/build-worker.mjs && node scripts/build-dashboard.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "turbo run build test --filter=create-flarelytics --force"
   },
   "devDependencies": {
     "@clack/prompts": "^1.9.0",
+    "@flarelytics/dashboard": "*",
     "@flarelytics/tracker": "*",
     "@flarelytics/worker": "*",
     "@types/node": "^25.9.13",

@@ -74,6 +74,14 @@ describe('generated wrangler.toml', () => {
     expect(withRoute.workers_dev).toBe(true);
   });
 
+  // One origin for dashboard and API: sign-in works on the workers.dev URL
+  // without a custom domain or COOKIE_DOMAIN.
+  it('serves the prebuilt dashboard from the worker, which treats its own origin as the dashboard', () => {
+    // Relative to wrangler.toml: where runDeploy copies the dashboard.
+    expect(config.assets?.directory).toBe('dashboard');
+    expect(config.vars.DASHBOARD_ORIGIN_MODE).toBe('same-origin');
+  });
+
   it('leaves SSO unconfigured so the worker runs on the API key', () => {
     expect(Object.keys(config.vars).filter((k) => k.startsWith('OIDC_'))).toEqual([]);
   });
