@@ -176,7 +176,7 @@ const toc = [
     <tbody>
       <tr><td class="param-name">q</td><td><span class="param-req">required</span></td><td>see above</td><td>Query name</td></tr>
       <tr><td class="param-name">site</td><td><span class="param-req">required</span></td><td>hostname</td><td>Site hostname, e.g. mysite.com</td></tr>
-      <tr><td class="param-name">period</td><td><span class="param-req">required</span></td><td>7d 14d 30d 60d 90d</td><td>Time window. Analytics Engine keeps about 90 days, so nothing longer exists. Other values return 400.</td></tr>
+      <tr><td class="param-name">period</td><td><span class="param-opt">optional</span></td><td>7d 14d 30d 60d 90d</td><td>Time window, default 30d. Analytics Engine keeps about 90 days, so nothing longer exists. Other values return 400.</td></tr>
       <tr><td class="param-name">page</td><td><span class="param-opt">optional</span></td><td>/path</td><td>Filter to a specific page path</td></tr>
       <tr><td class="param-name">event_name</td><td><span class="param-opt">optional</span></td><td>string</td><td>Custom event name, or the seconds threshold for bounce-rate-by-page</td></tr>
       <tr><td class="param-name">prefix</td><td><span class="param-opt">optional</span></td><td>/a/</td><td>Article path prefix for top-pages-stories. Defaults to the site's stored article_prefix</td></tr>
