@@ -92,3 +92,22 @@ describe('documented periods match the worker', () => {
     });
   }
 });
+
+describe('documented query counts match the worker', () => {
+  const sources: Record<string, string> = {
+    'CLAUDE.md': claudeMd,
+    'ROADMAP.md': read('ROADMAP.md'),
+    'skill SKILL.md': read('.claude/skills/flarelytics/SKILL.md'),
+    'skill queries.md': skillQueries,
+    'landing docs-nav.ts': read('packages/landing/src/lib/docs-nav.ts'),
+    'landing index.astro': read('packages/landing/src/pages/index.astro'),
+  };
+
+  for (const [source, text] of Object.entries(sources)) {
+    it(`${source} states the worker's query count wherever it states one`, () => {
+      const counts = [...text.matchAll(/\b(\d+) (?:(?:v0|predefined|built-in) )?quer(?:y|ies)\b/g)].map((m) => Number(m[1]));
+      expect(counts.length, `no query count found in ${source}`).toBeGreaterThan(0);
+      for (const count of counts) expect(count).toBe(workerQueries.length);
+    });
+  }
+});
