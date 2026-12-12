@@ -35,7 +35,7 @@ The v1 migration is paused (see [docs/archive/MIGRATION_PLAN.md](docs/archive/MI
 
 Nothing read them. You can delete them from your `wrangler.toml`, or leave them: the worker ignores them. Resources you created for them stay in your account until you delete them. The per-family datasets (`PAGEVIEW_EVENTS`, `ENGAGEMENT_EVENTS`, `SHARE_EVENTS`, `BOT_EVENTS`, `CUSTOM_EVENTS`) remain as a pilot, and `/track` writes to them only for sites listed in `V1_EMIT_SITES`.
 
-`wrangler.toml.example` now deploys as it is once you create the `SITE_CONFIG` KV namespace and paste its id (`npx wrangler kv namespace create SITE_CONFIG`).
+`wrangler.toml.example` now deploys once you set `account_id` and `ALLOWED_ORIGINS` and create the `SITE_CONFIG` KV namespace (`npx wrangler kv namespace create SITE_CONFIG`, then paste its id).
 
 ### Self-hosting with `create-flarelytics`
 
@@ -61,7 +61,7 @@ The script deletes `www.`-form ownership keys and list entries and tells you whi
 
 ### How to upgrade
 
-- Deployed with `create-flarelytics` or `setup.sh`: run it again in the same directory (`npm create flarelytics@latest my-analytics`, or `bash packages/worker/setup.sh` from a newer checkout). Then add `DASHBOARD_URL` and `COOKIE_DOMAIN` to the project's `wrangler.toml` and deploy again.
+- Deployed with `create-flarelytics` or `setup.sh`: run it again in the same directory with `bash packages/worker/setup.sh` from a newer checkout. Once `create-flarelytics` is published to npm (its first release hasn't happened yet), `npm create flarelytics@latest my-analytics` does the same. Then add `DASHBOARD_URL` and `COOKIE_DOMAIN` to the project's `wrangler.toml` and deploy again.
 - Deployed by hand: pull, then `cd packages/worker && npm run deploy`, and add the settings above.
 - Rebuild and redeploy the dashboard with `PUBLIC_API_BASE` set.
 
