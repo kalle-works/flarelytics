@@ -40,7 +40,7 @@ git clone https://github.com/kalle-works/flarelytics.git
 bash flarelytics/packages/worker/setup.sh
 ```
 
-The CLI deploys the worker only. The dashboard is a separate static site, see the README.
+The CLI deploys the dashboard with the worker, as static assets of the same worker, so one URL serves both.
 
 Verify the worker is up before continuing:
 
@@ -205,7 +205,7 @@ Tell the user:
 
 > Analytics are live. Data shows up in queries within about 30 seconds.
 >
-> To use the dashboard, build and deploy `packages/dashboard` with `PUBLIC_API_BASE=WORKER_URL`, set `DASHBOARD_URL` and `COOKIE_DOMAIN` on the worker, and sign in with your `QUERY_API_KEY` (steps in the repo README). On the hosted deployment, sign in with SSO at app.flarelytics.dev.
+> To use the dashboard, open WORKER_URL in a browser and sign in with your `QUERY_API_KEY`. The CLI already deployed the dashboard with the worker, so there is nothing else to set up. Hosting the dashboard on its own domain is an advanced setup (see "Hosting the dashboard on its own domain" in the repo README). On the hosted deployment, sign in with SSO at app.flarelytics.dev.
 
 ---
 

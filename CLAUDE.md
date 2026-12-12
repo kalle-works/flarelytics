@@ -74,10 +74,12 @@ Events written to Analytics Engine:
 ```bash
 npm install          # Install all workspace dependencies
 npm run dev          # Start worker + dashboard in dev mode
-npm run build        # Build all packages
+npm run build        # Build all packages (PUBLIC_API_BASE defaults to same-origin)
 npm run test         # Run tests
 npm run check        # typecheck + test + build everywhere (what CI runs)
 ```
+
+`build` and `check` run turbo through `scripts/with-default-api-base.mjs`, which sets `PUBLIC_API_BASE=same-origin` when it is unset (the dashboard build fails without it). Set the variable yourself to build the dashboard for a named worker.
 
 Builds need `packages/worker/wrangler.toml` (gitignored): `cp packages/worker/wrangler.toml.example packages/worker/wrangler.toml`. Local sign-in settings: `packages/worker/.dev.vars.example` (see CONTRIBUTING.md).
 
@@ -90,12 +92,14 @@ bash packages/worker/setup.sh                # same CLI, built from a checkout (
 cd packages/worker
 npm run deploy       # manual path: builds the tracker bundle, then wrangler deploy
 
+# Dashboard on its own origin (the hosted app.flarelytics.dev, or an advanced self-host).
+# Self-hosters using the CLI do not need this: it deploys the dashboard with the worker.
 cd packages/dashboard
 PUBLIC_API_BASE=https://api.example.com npm run build   # bound to one worker; required, the build fails without it
 npx wrangler pages deploy dist --project-name <name>    # CI: deploy-dashboard.yml
 ```
 
-Wrangler replaces the worker's custom-domain set on each deploy, so every custom domain the worker serves must be listed as a `[[routes]]` entry (`custom_domain = true`) in its `wrangler.toml`; any domain left out is detached. The CLI also builds the dashboard with `PUBLIC_API_BASE=same-origin` (scripts/build-dashboard.mjs, shipped in `dist/dashboard/`) and deploys it as static assets of the same worker: the generated `wrangler.toml` has `[assets] directory = "dashboard"` and `DASHBOARD_ORIGIN_MODE = "same-origin"`, so sign-in works on the plain workers.dev URL with no `DASHBOARD_URL` or `COOKIE_DOMAIN`. Assets are served before the worker; every other path, including all worker routes, reaches the worker (keep `not_found_handling` at its default: SPA mode would answer navigations like `/api/auth/login` with index.html). With a separately hosted dashboard (the hosted app.flarelytics.dev), dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `npm run check` builds the dashboard with `PUBLIC_API_BASE=same-origin` unless `PUBLIC_API_BASE` is already set; the dev server defaults to `http://localhost:8787`. `?worker=` is honoured only for loopback origins in production dashboard builds.
+Wrangler replaces the worker's custom-domain set on each deploy, so every custom domain the worker serves must be listed as a `[[routes]]` entry (`custom_domain = true`) in its `wrangler.toml`; any domain left out is detached. The CLI also builds the dashboard with `PUBLIC_API_BASE=same-origin` (scripts/build-dashboard.mjs, shipped in `dist/dashboard/`) and deploys it as static assets of the same worker: the generated `wrangler.toml` has `[assets] directory = "dashboard"` and `DASHBOARD_ORIGIN_MODE = "same-origin"`, so sign-in works on the plain workers.dev URL with no `DASHBOARD_URL` or `COOKIE_DOMAIN`. Assets are served before the worker; every other path, including all worker routes, reaches the worker (keep `not_found_handling` at its default: SPA mode would answer navigations like `/api/auth/login` with index.html). With a separately hosted dashboard (the hosted app.flarelytics.dev), dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `npm run build` and `npm run check` build the dashboard with `PUBLIC_API_BASE=same-origin` unless `PUBLIC_API_BASE` is already set (also read from `packages/dashboard/.env*`); the dev server defaults to `http://localhost:8787`. `?worker=` is honoured only for loopback origins in production dashboard builds.
 
 ## Environment Variables
 
