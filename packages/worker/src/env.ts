@@ -43,6 +43,13 @@ export interface Env {
   SESSION_SECRET?: string;
   /** Dashboard base URL used for post-login redirects + credentialed CORS. */
   DASHBOARD_URL?: string;
+  /**
+   * "same-origin" when the worker serves the dashboard as its own static
+   * assets (create-flarelytics deployments): the request's own origin is the
+   * dashboard, DASHBOARD_URL and COOKIE_DOMAIN are not used, and the session
+   * cookie is host-only. See auth/dashboard-mode.ts.
+   */
+  DASHBOARD_ORIGIN_MODE?: string;
   /** Registrable domain for the session cookie (e.g. flarelytics.dev). Empty → SameSite=None. */
   COOKIE_DOMAIN?: string;
   /** Comma-separated superadmin emails that may query any site regardless of org. */

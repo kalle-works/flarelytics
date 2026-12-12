@@ -84,6 +84,19 @@ DATASET_NAME = "flarelytics"
 # Superadmins that may query any site regardless of org mapping.
 # ADMIN_EMAILS = "you@yoursite.com"
 
+# ── Dashboard served by this worker (optional) ───────────────────────────────
+# create-flarelytics deploys the dashboard as static assets of this worker, so
+# dashboard and API share one origin (the workers.dev URL, or any custom domain
+# you add later). It writes these two settings into its own wrangler.toml:
+#   [assets]
+#   directory = "dashboard"
+#   DASHBOARD_ORIGIN_MODE = "same-origin"   (in [vars])
+# In that mode the worker trusts only its own origin for sign-in, CORS and the
+# CSRF guard, the session cookie is host-only with SameSite=Lax, and
+# DASHBOARD_URL and COOKIE_DOMAIN are ignored. Leave it unset when the
+# dashboard runs on its own origin (DASHBOARD_URL above).
+# DASHBOARD_ORIGIN_MODE = "same-origin"
+
 # Secrets (set via `wrangler secret put`):
 #   QUERY_API_KEY      — random string for programmatic/server-side auth
 #   CF_API_TOKEN       — Cloudflare API token with these permissions:

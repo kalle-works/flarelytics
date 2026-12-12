@@ -109,8 +109,8 @@ describe('readSession round-trip + integrity', () => {
 
 describe('clearSessionCookieHeader', () => {
   it('expires the cookie (Max-Age=0)', () => {
-    expect(clearSessionCookieHeader('flarelytics.dev')).toContain('Max-Age=0');
-    expect(clearSessionCookieHeader('flarelytics.dev')).toContain('Domain=flarelytics.dev');
+    expect(clearSessionCookieHeader({ cookieDomain: 'flarelytics.dev' })).toContain('Max-Age=0');
+    expect(clearSessionCookieHeader({ cookieDomain: 'flarelytics.dev' })).toContain('Domain=flarelytics.dev');
   });
 });
 
