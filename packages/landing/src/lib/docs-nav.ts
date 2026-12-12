@@ -13,7 +13,7 @@ export const DOCS: DocPage[] = [
     href: '/docs/getting-started',
     label: 'Getting Started',
     file: 'getting-started.astro',
-    desc: 'Prerequisites, deploy the worker, add the tracking script, and verify everything works.',
+    desc: 'Deploy the worker with the setup CLI, add the tracking script, verify it, and deploy the dashboard.',
   },
   {
     href: '/docs/api',
