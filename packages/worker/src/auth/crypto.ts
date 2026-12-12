@@ -7,6 +7,12 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
 export function utf8ToBytes(s: string): Uint8Array {
   return enc.encode(s);
 }

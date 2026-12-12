@@ -1,5 +1,19 @@
 # Flarelytics A+ Migration Plan: v0 → v1 schema
 
+> **Status: paused (2026-12).** The v1 migration is shelved. This document is kept for reference only.
+>
+> Shipped (the Kiiru pilot, Phase 0.5):
+> - Dual-emit from `/track` to the per-family datasets `PAGEVIEW_EVENTS`, `ENGAGEMENT_EVENTS`, `SHARE_EVENTS`, `BOT_EVENTS` and `CUSTOM_EVENTS`, for the allowlisted site `kiiru.fi` only (`V1_EMIT_SITES` in `packages/worker/src/track.ts`).
+> - The `v=1` `loop-overview` query (Loop view) in `packages/worker/src/queries/v1/`.
+>
+> Not shipped, and removed from the worker, `wrangler.toml.example` and `Env`:
+> - The D1 `DIMENSIONS` database and its migration (content/alias/social/referrer/AI-actor tables).
+> - The `ENRICH_QUEUE` queue (producer and consumer) and its DLQ.
+> - The `ARCHIVE` R2 bucket.
+> - The `PERFORMANCE_EVENTS` dataset.
+> - Phase 1 rollout to the whole portfolio (KV allowlist), the v1 versions of the remaining v0 queries, and the v0 sunset.
+> - The `perf/` k6 baseline and `test-ae-limits/` probes (§9 Tasks A-F) were deleted after their results were recorded below.
+
 Status: VERIFIED (§9 Tasks A–F all complete 2026-05-08) — schemas locked, baseline p99 captured, all infra projections within free-tier headroom; cleared for Phase 0 provisioning
 Target architecture: see `~/.gstack/projects/kalle-works-flarelytics/kalle-main-design-20260508-094109.md`
 Author: Kalle

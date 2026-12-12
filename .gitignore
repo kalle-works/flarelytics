@@ -19,3 +19,6 @@ wrangler.toml
 coverage/
 .DS_Store
 *.tsbuildinfo
+
+# Deploy project written by packages/worker/setup.sh (create-flarelytics)
+packages/worker/self-host/

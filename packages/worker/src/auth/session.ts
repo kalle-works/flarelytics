@@ -80,7 +80,7 @@ export interface CookieOptions {
  * always has at least one workspace and existing per-`sub` data stays visible.
  */
 export function personalOrg(sub: string): Org {
-  return { id: sub, name: 'Henkilökohtainen', role: 'owner' };
+  return { id: sub, name: 'Personal', role: 'owner' };
 }
 
 /**

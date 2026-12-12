@@ -1,99 +1,28 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { validateToken, validateAccount } from '../src/cloudflare.js';
+import { describe, it, expect, vi } from 'vitest';
+import { checkAnalyticsEngineAccess } from '../src/cloudflare.js';
 
-describe('validateToken', () => {
-  const originalFetch = globalThis.fetch;
+describe('checkAnalyticsEngineAccess', () => {
+  it('runs SQL against the account Analytics Engine endpoint with the token, as the worker will', async () => {
+    const fetchImpl = vi.fn(async () => new Response('[]', { status: 200 }));
+    const result = await checkAnalyticsEngineAccess('tok', 'abcdef0123456789abcdef0123456789', fetchImpl);
 
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
+    expect(result).toEqual({ ok: true });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.cloudflare.com/client/v4/accounts/abcdef0123456789abcdef0123456789/analytics_engine/sql');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toEqual({ Authorization: 'Bearer tok' });
   });
 
-  it('returns valid for active token', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({ success: true, result: { status: 'active' } }),
-    });
-
-    const result = await validateToken('good-token');
-    expect(result.valid).toBe(true);
-  });
-
-  it('returns invalid for expired token', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({
-        success: false,
-        errors: [{ message: 'Token expired' }],
-      }),
-    });
-
-    const result = await validateToken('bad-token');
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain('Token expired');
-  });
-
-  it('handles network errors', async () => {
-    globalThis.fetch = vi.fn().mockRejectedValue(new Error('Connection refused'));
-
-    const result = await validateToken('any-token');
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain('Network error');
-  });
-
-  it('calls the correct CF API endpoint', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({ success: true, result: { status: 'active' } }),
-    });
-
-    await validateToken('test-token');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
-      'https://api.cloudflare.com/client/v4/user/tokens/verify',
-      expect.objectContaining({
-        headers: { Authorization: 'Bearer test-token' },
-      }),
+  it('reports the API error when the token lacks the permission', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), {
+          status: 403,
+        }),
     );
-  });
-});
-
-describe('validateAccount', () => {
-  const originalFetch = globalThis.fetch;
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  it('returns valid with account name', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({ success: true, result: { name: 'My Account' } }),
+    expect(await checkAnalyticsEngineAccess('tok', 'acc', fetchImpl)).toEqual({
+      ok: false,
+      error: 'HTTP 403: Authentication error',
     });
-
-    const result = await validateAccount('token', 'account-id');
-    expect(result.valid).toBe(true);
-    expect(result.name).toBe('My Account');
-  });
-
-  it('returns invalid for wrong account', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({
-        success: false,
-        errors: [{ message: 'Account not found' }],
-      }),
-    });
-
-    const result = await validateAccount('token', 'bad-id');
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain('Account not found');
-  });
-
-  it('calls the correct CF API endpoint with account ID', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({ success: true, result: { name: 'Test' } }),
-    });
-
-    await validateAccount('token', 'abc123');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
-      'https://api.cloudflare.com/client/v4/accounts/abc123',
-      expect.objectContaining({
-        headers: { Authorization: 'Bearer token' },
-      }),
-    );
   });
 });

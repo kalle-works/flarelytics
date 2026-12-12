@@ -1,3 +1,5 @@
+import { truncateUtf8 } from '../utf8';
+
 export type BotClass = 'human' | 'search-bot' | 'ai-crawler' | 'unknown-bot';
 
 export interface ClassifyResult {
@@ -42,15 +44,6 @@ const GENERIC_BOT_PATTERNS = [
   'ahrefs', 'moz.com', 'dotbot', 'facebookexternalhit', 'twitterbot',
   'linkedinbot', 'whatsapp', 'telegrambot',
 ];
-
-function truncateUtf8(value: string, maxBytes: number): string {
-  const encoder = new TextEncoder();
-  const bytes = encoder.encode(value);
-  if (bytes.length <= maxBytes) return value;
-  let end = maxBytes;
-  while (end > 0 && (bytes[end] & 0b1100_0000) === 0b1000_0000) end--;
-  return new TextDecoder().decode(bytes.slice(0, end));
-}
 
 // Token-boundary match: needle must be flanked by non-alphanumeric or string
 // edges. Prevents `gptbotmalicious` from matching `gptbot` and `slurpsomething`
