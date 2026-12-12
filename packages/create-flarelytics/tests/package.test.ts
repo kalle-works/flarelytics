@@ -165,7 +165,8 @@ describe('generated project', () => {
   // and the secrets the CLI uploads to a new worker: the same state /health
   // is checked in after a real deploy.
   describe('running in workerd', () => {
-    const ORIGIN = 'http://analytics.test';
+    // Loopback: same-origin mode trusts a plain-http origin only on a loopback host.
+    const ORIGIN = 'http://localhost';
     let worker: Awaited<ReturnType<typeof unstable_startWorker>>;
     let secrets: Record<string, string>;
     beforeAll(async () => {
