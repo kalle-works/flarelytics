@@ -8,9 +8,9 @@
   ],
   "scripts": {
     "dev": "turbo dev",
-    "build": "turbo build",
+    "build": "node scripts/with-default-api-base.mjs run build",
     "test": "turbo test",
-    "check": "PUBLIC_API_BASE=${PUBLIC_API_BASE:-same-origin} turbo run typecheck test build"
+    "check": "node scripts/with-default-api-base.mjs run typecheck test build"
   },
   "devDependencies": {
     "turbo": "^2.11.14",
