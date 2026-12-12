@@ -142,6 +142,23 @@ describe('main', () => {
     expect(exitLog).toEqual([]);
   });
 
+  it('warns when an updated project still sets the old split-dashboard vars', async () => {
+    await deployNewProject();
+    const tomlPath = join(projectDir, 'wrangler.toml');
+    writeFileSync(tomlPath, readFileSync(tomlPath, 'utf-8').replace('[vars]\n', '[vars]\nDASHBOARD_URL = "https://app.example.com"\n'));
+    const { deps, shown } = setup({}, { secrets: ALL_SECRETS }, 200);
+    await main([projectDir], deps);
+    const warning = shown.find((line) => line.startsWith('warn:') && line.includes('DASHBOARD_URL'));
+    expect(warning).toContain('ignored');
+    expect(warning).toContain('sign in again');
+
+    // The vars are kept, so the warning repeats until the user removes them; then it stops.
+    writeFileSync(tomlPath, readFileSync(tomlPath, 'utf-8').replace('DASHBOARD_URL = "https://app.example.com"\n', ''));
+    const clean = setup({}, { secrets: ALL_SECRETS }, 200);
+    await main([projectDir], clean.deps);
+    expect(clean.shown.some((line) => line.includes('DASHBOARD_URL'))).toBe(false);
+  });
+
   describe('with a key saved by an interrupted run', () => {
     beforeEach(async () => {
       await deployNewProject();

@@ -14,7 +14,7 @@ import {
   secretsToUpload,
 } from './deploy.js';
 import { ExitGuard } from './exit-guard.js';
-import { type Question, keyDisplay, planRun } from './plan.js';
+import { type Question, keyDisplay, planRun, splitDashboardWarning } from './plan.js';
 import { deployedWorkerVersion, inspectProjectDir } from './project.js';
 import { CANCEL, type Cancel, type Ui, clackUi } from './ui.js';
 import { parseApiToken, parseDatasetName, parseOrigins, parseWorkerName, type Parsed } from './validation.js';
@@ -246,7 +246,9 @@ class Setup {
       existingSecrets,
       bundledVersion,
       deployedVersion: state.kind === 'update' ? await deployedWorkerVersion(state.record, deps.fetch) : undefined,
+      existingVars: Object.keys(settings.extraVars ?? {}),
     });
+    if (plan.ignoredSplitDashboardVars.length > 0) ui.warn(splitDashboardWarning(plan.ignoredSplitDashboardVars));
 
     const skip: string[] = [];
     for (const question of plan.questions) {
