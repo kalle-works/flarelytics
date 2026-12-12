@@ -95,7 +95,7 @@ PUBLIC_API_BASE=https://api.example.com npm run build   # the build is bound to 
 npx wrangler pages deploy dist --project-name <name>    # CI: deploy-dashboard.yml
 ```
 
-The CLI deploys only the worker and does not set `DASHBOARD_URL` or `COOKIE_DOMAIN`; a self-hoster adds them to the worker's `wrangler.toml` and redeploys. Dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `?worker=` is honoured only for loopback origins in production dashboard builds.
+Wrangler replaces the worker's custom-domain set on each deploy, so every custom domain the worker serves must be listed as a `[[routes]]` entry (`custom_domain = true`) in its `wrangler.toml`; any domain left out is detached. The CLI deploys only the worker and does not set `DASHBOARD_URL` or `COOKIE_DOMAIN`; a self-hoster adds them to the worker's `wrangler.toml` and redeploys. Dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `?worker=` is honoured only for loopback origins in production dashboard builds.
 
 ## Environment Variables
 

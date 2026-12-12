@@ -107,7 +107,7 @@ The dashboard is a static site built for one worker. `create-flarelytics` and `s
 
 **Plan the domains first.** The dashboard signs in with a session cookie that the worker sets. If the dashboard and the worker are on different sites (`*.pages.dev` and `*.workers.dev` are), Safari and Chrome with third-party cookies blocked drop the cookie and sign-in fails. Put both on subdomains of one domain you control, for example `app.yoursite.com` (dashboard) and `api.yoursite.com` (worker).
 
-1. Serve the worker on a custom domain. In the worker's `wrangler.toml` (the CLI keeps routes when you run it again):
+1. Serve the worker on a custom domain. In the worker's `wrangler.toml` (the CLI keeps routes when you run it again). Wrangler replaces the worker's custom-domain set on every deploy, so list every custom domain the worker serves or the ones you leave out are detached:
 
    ```toml
    [[routes]]
@@ -216,7 +216,7 @@ Errors are JSON of the form `{ "error": "...", "hint": "..." }`; `hint` says how
 | `top-pages-stories` | `?prefix=/a/` | Top pages under an article path prefix, with views and unique visitors. Without `prefix` it uses the site's stored `article_prefix` (set with `PATCH /admin/sites`); with neither it answers 400 |
 | `daily-views` | | Pageviews per day |
 | `daily-unique-visitors` | | Unique visitors per day (+ total views) |
-| `total-sessions` | | Count of `timing` events in the period. One fires per visible period of a page after more than 1s of dwell time, so a visit that switches tabs can count more than once and pages left immediately aren't counted. The dashboard shows it as "Engaged visits" |
+| `total-sessions` | | Count of `timing` events in the period. The tracker sends one when a page's visible time, rounded to whole seconds, is at least 1, so a visit that switches tabs can count more than once and pages left immediately aren't counted. The dashboard shows it as "Engaged visits" |
 | `total-pageviews` | | Total pageviews in period |
 | `total-visitors` | | Total unique visitors in period |
 
@@ -237,7 +237,7 @@ Errors are JSON of the form `{ "error": "...", "hint": "..." }`; `hint` says how
 | `page-views-over-time` | `?page=/path` | Daily views + visitors for one page |
 | `page-timing` | | Average time on page in seconds per path |
 | `timing-by-page` | `?page=/path` | Average time on page for a specific page |
-| `bounce-rate-by-page` | `?event_name=N` | Bounce % per page (threshold seconds, default 10). Counts `timing` events (sessions with >1s dwell), so pages left within 1s aren't in the denominator at all |
+| `bounce-rate-by-page` | `?event_name=N` | Bounce % per page (threshold seconds, default 10). Counts `timing` events, so pages whose visible time rounds to 0 seconds aren't in the denominator at all |
 | `scroll-depth` | | Scroll depth distribution: how far visitors scroll across all pages |
 | `scroll-depth-by-page` | | Scroll depth breakdown per page |
 | `scroll-depth-for-page` | `?page=/path` | Scroll depth distribution for a specific page |
@@ -345,6 +345,8 @@ X-API-Key: your-api-key
 ```bash
 GET /public-stats?site=yoursite.com
 ```
+
+The site must be listed in `PUBLIC_STATS_SITES`, a comma-separated list of hostnames in `[vars]` (for example `PUBLIC_STATS_SITES = "yoursite.com,other.com"`). Any other site gets 403.
 
 Returns a summary of the last 30 days: pageviews, visitors, top pages, referrers, countries, devices, daily views, and bot hit total. Useful for public analytics pages.
 

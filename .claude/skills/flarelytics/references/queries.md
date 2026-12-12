@@ -22,7 +22,7 @@ Errors are JSON: `{ "error": "...", "hint": "..." }`. A dashboard session cookie
 | `daily-unique-visitors` | | Unique visitors per day |
 | `total-pageviews` | | Total pageviews in the period |
 | `total-visitors` | | Total unique visitors in the period |
-| `total-sessions` | | Count of `timing` events (one per visible page period after >1s dwell). The dashboard shows it as "Engaged visits" |
+| `total-sessions` | | Count of `timing` events (sent when a page's visible time, rounded to whole seconds, is at least 1). The dashboard shows it as "Engaged visits" |
 
 ## Referrers & Acquisition
 
