@@ -62,6 +62,22 @@ export function dashboardUrl(env: AuthEnv): URL | null {
 
 const DASHBOARD_URL_HINT = 'Set DASHBOARD_URL in wrangler.toml [vars] to the dashboard\'s http(s) URL (e.g. https://app.example.com; http://localhost:4321 in .dev.vars for local development) and deploy. If this worker serves the dashboard itself as static assets, set DASHBOARD_ORIGIN_MODE = "same-origin" instead.';
 
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * The request's own origin as the single trusted dashboard origin, but only
+ * when it is https, or a loopback host (`wrangler dev` serves plain http on
+ * localhost). A non-loopback http origin is spoofable on the network path, so
+ * it gets no trusted dashboard origin and key sign-in, admin changes and
+ * credentialed CORS are all refused there.
+ */
+function ownOriginIfTrustworthy(request: Request): string[] {
+  const url = new URL(request.url);
+  if (url.protocol === 'https:') return [url.origin];
+  if (url.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(url.hostname)) return [url.origin];
+  return [];
+}
+
 /**
  * Dashboard origins permitted for credentialed CORS + the CSRF same-origin guard.
  * When the worker serves the dashboard itself, that is exactly the origin the
@@ -69,7 +85,7 @@ const DASHBOARD_URL_HINT = 'Set DASHBOARD_URL in wrangler.toml [vars] to the das
  * nothing else; DASHBOARD_URL is not consulted.
  */
 export function dashboardOrigins(request: Request, env: AuthEnv): string[] {
-  if (servesDashboardSameOrigin(env)) return [new URL(request.url).origin];
+  if (servesDashboardSameOrigin(env)) return ownOriginIfTrustworthy(request);
   const url = dashboardUrl(env);
   if (!url) return [];
   const origins = [url.origin];

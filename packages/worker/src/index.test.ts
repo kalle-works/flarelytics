@@ -1919,6 +1919,42 @@ describe('dashboard served by the worker (DASHBOARD_ORIGIN_MODE = "same-origin")
     expect(me.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });
 
+  it('trusts its own origin only over https, or http on a loopback host (wrangler dev)', async () => {
+    const env = sameOriginEnv();
+    const insecure = 'http://stats.example.workers.dev';
+    const refused = await keyLogin(env, insecure, `${insecure}/api/auth/key-login`);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('Set-Cookie')).toBeNull();
+    const preflight = await worker.fetch(new Request(`${insecure}/api/auth/me`, {
+      method: 'OPTIONS', headers: { Origin: insecure },
+    }), env, {} as ExecutionContext);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
+
+    for (const local of ['http://localhost:8787', 'http://127.0.0.1:8787', 'http://[::1]:8787']) {
+      const res = await keyLogin(env, local, `${local}/api/auth/key-login`);
+      expect(res.status, local).toBe(200);
+    }
+  });
+
+  it.each(['true', 'Same-Origin', 'same-origin ', ''])('keeps split-origin rules for DASHBOARD_ORIGIN_MODE=%j', async (mode) => {
+    const env = makeEnv({ SESSION_SECRET: SECRET, DASHBOARD_URL: 'https://app.flarelytics.dev', DASHBOARD_ORIGIN_MODE: mode });
+    expect((await keyLogin(env, SELF)).status).toBe(403);
+    expect((await keyLogin(env, 'https://app.flarelytics.dev')).status).toBe(200);
+  });
+
+  it('answers a preflight with credentialed CORS for its own origin only', async () => {
+    const env = sameOriginEnv();
+    const preflight = (origin: string) => worker.fetch(new Request(`${SELF}/api/auth/me`, {
+      method: 'OPTIONS', headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' },
+    }), env, {} as ExecutionContext);
+    const own = await preflight(SELF);
+    expect(own.status).toBe(204);
+    expect(own.headers.get('Access-Control-Allow-Origin')).toBe(SELF);
+    expect(own.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+    const foreign = await preflight('https://evil.example');
+    expect(foreign.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
   it('signs out back to its own root and clears the host-only cookie', async () => {
     const res = await worker.fetch(new Request(`${SELF}/api/auth/logout`), sameOriginEnv({ COOKIE_DOMAIN: 'example.workers.dev' }), {} as ExecutionContext);
     expect(res.status).toBe(302);
