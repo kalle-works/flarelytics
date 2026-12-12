@@ -9,7 +9,7 @@ Privacy-first web analytics that runs entirely on Cloudflare. No cookies, no ext
 
 - **Runtime:** Cloudflare Workers
 - **Storage:** Cloudflare Analytics Engine (event data), KV (config/reports)
-- **Dashboard:** Astro static site (deployed alongside worker)
+- **Dashboard:** Astro static site. Self-hosted (create-flarelytics): static assets of the worker, same origin. Hosted: Cloudflare Pages at app.flarelytics.dev
 - **Tracker:** Vanilla JS (under 2KB gzipped)
 - **Email Reports:** Cloudflare Worker cron + Euromail SDK
 - **Monorepo:** npm workspaces + Turbo
@@ -91,11 +91,11 @@ cd packages/worker
 npm run deploy       # manual path: builds the tracker bundle, then wrangler deploy
 
 cd packages/dashboard
-PUBLIC_API_BASE=https://api.example.com npm run build   # the build is bound to one worker
+PUBLIC_API_BASE=https://api.example.com npm run build   # bound to one worker; required, the build fails without it
 npx wrangler pages deploy dist --project-name <name>    # CI: deploy-dashboard.yml
 ```
 
-Wrangler replaces the worker's custom-domain set on each deploy, so every custom domain the worker serves must be listed as a `[[routes]]` entry (`custom_domain = true`) in its `wrangler.toml`; any domain left out is detached. The CLI deploys only the worker and does not set `DASHBOARD_URL` or `COOKIE_DOMAIN`; a self-hoster adds them to the worker's `wrangler.toml` and redeploys. Dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `?worker=` is honoured only for loopback origins in production dashboard builds.
+Wrangler replaces the worker's custom-domain set on each deploy, so every custom domain the worker serves must be listed as a `[[routes]]` entry (`custom_domain = true`) in its `wrangler.toml`; any domain left out is detached. The CLI also builds the dashboard with `PUBLIC_API_BASE=same-origin` (scripts/build-dashboard.mjs, shipped in `dist/dashboard/`) and deploys it as static assets of the same worker: the generated `wrangler.toml` has `[assets] directory = "dashboard"` and `DASHBOARD_ORIGIN_MODE = "same-origin"`, so sign-in works on the plain workers.dev URL with no `DASHBOARD_URL` or `COOKIE_DOMAIN`. Assets are served before the worker; every other path, including all worker routes, reaches the worker (keep `not_found_handling` at its default: SPA mode would answer navigations like `/api/auth/login` with index.html). With a separately hosted dashboard (the hosted app.flarelytics.dev), dashboard and worker must be on one site (subdomains of `COOKIE_DOMAIN`), or Safari drops the session cookie. `npm run check` builds the dashboard with `PUBLIC_API_BASE=same-origin` unless `PUBLIC_API_BASE` is already set; the dev server defaults to `http://localhost:8787`. `?worker=` is honoured only for loopback origins in production dashboard builds.
 
 ## Environment Variables
 
@@ -231,6 +231,14 @@ Modeled on helpparibotti's multi-org auth.
   first-party same-site across `app.flarelytics.dev` (dashboard) and
   `api.flarelytics.dev` (worker) — `SameSite=Lax`, survives Safari/Chrome
   third-party-cookie blocking. Empty `COOKIE_DOMAIN` → degraded `SameSite=None`.
+  With `DASHBOARD_ORIGIN_MODE = "same-origin"` the cookie is host-only with
+  `SameSite=Lax` and `COOKIE_DOMAIN` is ignored.
+- **Same-origin dashboard mode** (`DASHBOARD_ORIGIN_MODE = "same-origin"`,
+  `auth/dashboard-mode.ts`): the worker serves the dashboard, so the request's
+  own origin is the only trusted dashboard origin (CSRF guard, credentialed
+  CORS, key-login, login/logout redirects to `/`); `DASHBOARD_URL` is not
+  consulted and a cross-origin `Origin` is always refused. Any other value, or
+  unset, keeps the split-origin rules unchanged.
 - **Org→site ownership (DNS-verified, bare host only):** an org may only add a
   hostname it proves it controls. `POST /admin/sites` returns a pending claim
   with a DNS TXT record at the apex (`_flarelytics.<bare host>` =
@@ -274,13 +282,14 @@ Modeled on helpparibotti's multi-org auth.
   origin of the site (any scheme, port or `www.`) and its settings, or answers
   409 and changes nothing while `ALLOWED_ORIGINS` lists it. It ends when
   `QUERY_API_KEY` is rotated or OIDC gets configured, and is never refreshed
-  against OIDC. Key sign-in needs `SESSION_SECRET` and `DASHBOARD_URL` (503
-  with a hint otherwise), takes bodies up to 4 KB and keys up to 512
+  against OIDC. Key sign-in needs `SESSION_SECRET` and `DASHBOARD_URL` or
+  same-origin mode (503 with a hint otherwise), takes bodies up to 4 KB and keys up to 512
   characters, and logs failed attempts without the key. The dashboard only
   offers the key form for the worker it was built for, never for a
   `?worker=` override.
 - **`?worker=` override:** dashboard pages (index, loop, public) use the
-  build-time worker (`PUBLIC_API_BASE`). Production builds accept `?worker=`
+  build-time worker (`PUBLIC_API_BASE`, resolved in `astro.config.mjs`;
+  `same-origin` means the page's own origin). Production builds accept `?worker=`
   only for a loopback origin (localhost, 127.0.0.1, [::1], any port); dev
   builds accept any http(s) origin. Otherwise a link to the hosted dashboard
   could point its SSO button and queries at another origin.
@@ -292,11 +301,11 @@ Modeled on helpparibotti's multi-org auth.
   `/track`. SSO is additive; unset OIDC vars → the SSO endpoints return 503 and
   the dashboard signs in with the API key instead.
 - **Config:** `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URI`,
-  `DASHBOARD_URL`, `COOKIE_DOMAIN`, `ADMIN_EMAILS` in `wrangler.toml`; secrets
+  `DASHBOARD_URL`, `DASHBOARD_ORIGIN_MODE`, `COOKIE_DOMAIN`, `ADMIN_EMAILS` in `wrangler.toml`; secrets
   `SESSION_SECRET`, `OIDC_CLIENT_SECRET` via `wrangler secret put`.
-  `DASHBOARD_URL` must be an http(s) URL: it is the only trusted dashboard
-  origin and the only post-login/logout target, with no localhost default
-  (login, callback and key-login answer 503 without it). Local dev sets it in
+  Outside same-origin mode, `DASHBOARD_URL` must be an http(s) URL: it is the
+  only trusted dashboard origin and the only post-login/logout target, with no
+  localhost default (login, callback and key-login answer 503 without it). Local dev sets it in
   `packages/worker/.dev.vars` (copy `.dev.vars.example`).
 - **Backfill:** existing `allowed_origins` sites belong to no org. Superadmins
   (`ADMIN_EMAILS`) see all sites immediately. At rollout, **seed ownership** for
