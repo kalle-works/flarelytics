@@ -13,8 +13,8 @@
     "check": "turbo run typecheck test build"
   },
   "devDependencies": {
-    "turbo": "^2.4.0",
-    "typescript": "^5.8.0"
+    "turbo": "^2.11.14",
+    "typescript": "^6.0.3"
   },
   "packageManager": "npm@10.9.3",
   "engines": {
