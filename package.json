@@ -10,7 +10,7 @@
     "dev": "turbo dev",
     "build": "turbo build",
     "test": "turbo test",
-    "check": "turbo run typecheck test build"
+    "check": "PUBLIC_API_BASE=${PUBLIC_API_BASE:-same-origin} turbo run typecheck test build"
   },
   "devDependencies": {
     "turbo": "^2.11.14",

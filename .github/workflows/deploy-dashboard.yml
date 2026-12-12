@@ -31,8 +31,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The build fails without PUBLIC_API_BASE: there is no default worker.
       - name: Build dashboard
         run: cd packages/dashboard && npm run build
+        env:
+          PUBLIC_API_BASE: https://api.flarelytics.dev
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v4
