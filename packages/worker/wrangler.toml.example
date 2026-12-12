@@ -103,6 +103,11 @@ DATASET_NAME = "flarelytics"
 # CSRF guard, the session cookie is host-only with SameSite=Lax, and
 # DASHBOARD_URL and COOKIE_DOMAIN are ignored. Leave it unset when the
 # dashboard runs on its own origin (DASHBOARD_URL above).
+# The whole origin is trusted, so use it only on a hostname that belongs to
+# this worker alone: the workers.dev URL or a `custom_domain = true` route.
+# Never combine it with a zone route pattern such as `yoursite.com/api/*`:
+# every page on that origin would be trusted for key sign-in and admin changes.
+# Only https origins are trusted, plus http on localhost for `wrangler dev`.
 # DASHBOARD_ORIGIN_MODE = "same-origin"
 
 # Secrets (set via `wrangler secret put`):

@@ -141,6 +141,8 @@ If you deployed the worker by hand, or want the dashboard on a separate domain, 
 
 To serve the dashboard from a worker you deployed by hand, build it with `PUBLIC_API_BASE=same-origin`, point `[assets] directory` in the worker's `wrangler.toml` at the build output, and set `DASHBOARD_ORIGIN_MODE = "same-origin"` under `[vars]`.
 
+Same-origin mode trusts the whole origin the request came to, so the worker's hostname must be used only by this worker: the `workers.dev` URL, or a route with `custom_domain = true`. Never use a route pattern on a zone you also serve pages from, such as `yoursite.com/api/*`: every page on that origin would then be trusted for key sign-in and admin changes. The worker trusts its own origin only over `https`, or `http` on `localhost`, `127.0.0.1` and `[::1]` for `wrangler dev`.
+
 `PUBLIC_API_BASE` is fixed at build time, and the build fails without it. On a production build, `?worker=` only accepts a loopback worker (`http://localhost:8787`), so a link can't point your dashboard at someone else's worker.
 
 **Sign in with your API key.** When the worker has no `OIDC_*` variables, the dashboard shows an API-key form. The key is your `QUERY_API_KEY`. The worker checks it and sets a signed session cookie, so the browser never stores the key. Rotating `QUERY_API_KEY` signs out every API-key session. Signed in this way you can add and remove sites from the dashboard; they go into the worker's `/track` allowlist.
@@ -589,7 +591,7 @@ The dashboard has a site switcher dropdown for switching between configured site
 
 ### Dashboard sign-in fails
 
-- `503` with "DASHBOARD_URL is not set or invalid": set `DASHBOARD_URL` to the dashboard's http(s) URL in `wrangler.toml` and deploy. If the worker serves the dashboard itself, set `DASHBOARD_ORIGIN_MODE = "same-origin"` instead.
+- `503` with "DASHBOARD_URL is not set or invalid": set `DASHBOARD_URL` to the dashboard's http(s) URL in `wrangler.toml` and deploy. If the worker serves the dashboard itself, set `DASHBOARD_ORIGIN_MODE = "same-origin"` instead (only on a hostname used by this worker alone, never a zone route like `yoursite.com/api/*`).
 - `503` with "SESSION_SECRET is not set": run `npx wrangler secret put SESSION_SECRET` with a random value of 32 or more characters.
 - "The browser did not keep the cookie": the dashboard and the worker are on different sites. Put both under one domain and set `COOKIE_DOMAIN`.
 - The dashboard talks to the wrong worker: rebuild it with `PUBLIC_API_BASE` set to your worker's URL.
