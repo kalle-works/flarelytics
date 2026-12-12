@@ -1,18 +1,22 @@
 import { defineConfig } from 'astro/config';
-import { buildTimeWorker } from './src/lib/worker-origin.ts';
+import { fileURLToPath } from 'node:url';
+import { loadEnv } from 'vite';
+import { buildTimeWorker, publicApiBase } from './src/lib/worker-origin.ts';
 
 /**
- * Resolves the worker the pages talk to from the PUBLIC_API_BASE environment
- * variable and exposes it to them as __FLARELYTICS_WORKER__. `astro build`
- * fails without it, whatever NODE_ENV or --mode say; the dev server and
- * `astro check` default to http://localhost:8787.
+ * Resolves the worker the pages talk to from PUBLIC_API_BASE (the environment,
+ * else the package's .env files) and exposes it to them as
+ * __FLARELYTICS_WORKER__. `astro build` fails without it, whatever NODE_ENV or
+ * --mode say; the dev server and `astro check` default to http://localhost:8787.
  */
 function workerApiBase() {
   return {
     name: 'flarelytics:worker-api-base',
     hooks: {
-      'astro:config:setup': ({ command, updateConfig }) => {
-        const worker = buildTimeWorker(process.env.PUBLIC_API_BASE, command === 'build');
+      'astro:config:setup': ({ command, config, updateConfig }) => {
+        const mode = command === 'build' ? 'production' : 'development';
+        const fileEnv = loadEnv(mode, fileURLToPath(config.root), 'PUBLIC_');
+        const worker = buildTimeWorker(publicApiBase(process.env, fileEnv), command === 'build');
         updateConfig({ vite: { define: { __FLARELYTICS_WORKER__: JSON.stringify(worker) } } });
       },
     },

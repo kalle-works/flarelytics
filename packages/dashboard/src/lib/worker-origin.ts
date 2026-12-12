@@ -33,6 +33,18 @@ export const SAME_ORIGIN_WORKER = 'same-origin';
 export const DEV_WORKER = 'http://localhost:8787';
 
 /**
+ * PUBLIC_API_BASE from the process environment, else from the package's .env
+ * files (as loaded by vite's loadEnv). The real environment wins, so a CI
+ * variable overrides a checked-out .env.
+ */
+export function publicApiBase(
+  processEnv: Record<string, string | undefined>,
+  fileEnv: Record<string, string | undefined>,
+): string | undefined {
+  return processEnv.PUBLIC_API_BASE?.trim() ? processEnv.PUBLIC_API_BASE : fileEnv.PUBLIC_API_BASE;
+}
+
+/**
  * The build-time worker from PUBLIC_API_BASE: an http(s) origin or
  * SAME_ORIGIN_WORKER. Throws for a value that is neither, and for a missing
  * one when `required` (`astro build`). Otherwise defaults to DEV_WORKER.

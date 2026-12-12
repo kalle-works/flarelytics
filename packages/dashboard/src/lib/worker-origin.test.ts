@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveWorkerOrigin, buildTimeWorker, builtInWorkerOrigin, DEV_WORKER } from './worker-origin';
+import { publicApiBase, resolveWorkerOrigin, buildTimeWorker, builtInWorkerOrigin, DEV_WORKER } from './worker-origin';
 import { canUseKeySignIn } from './sign-in';
 
 const BUILT = 'https://api.flarelytics.dev';
@@ -62,5 +62,15 @@ describe('a same-origin build (served by the worker itself)', () => {
 
   it('leaves a build for a named worker on that worker', () => {
     expect(builtInWorkerOrigin('https://api.flarelytics.dev', PAGE)).toBe('https://api.flarelytics.dev');
+  });
+});
+
+describe('publicApiBase (PUBLIC_API_BASE from the environment or .env files)', () => {
+  it('reads a value that only a .env file provides', () => {
+    expect(publicApiBase({}, { PUBLIC_API_BASE: 'https://api.example.com' })).toBe('https://api.example.com');
+  });
+  it('prefers the real environment over a .env file, and ignores a blank one', () => {
+    expect(publicApiBase({ PUBLIC_API_BASE: 'same-origin' }, { PUBLIC_API_BASE: 'https://api.example.com' })).toBe('same-origin');
+    expect(publicApiBase({ PUBLIC_API_BASE: ' ' }, { PUBLIC_API_BASE: 'https://api.example.com' })).toBe('https://api.example.com');
   });
 });
