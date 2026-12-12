@@ -1,7 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "bootstrap-sha": "171f6632ce1d270123ad4934e7cae9a50cfe8347",
-  "separate-pull-requests": true,
   "include-component-in-tag": true,
   "packages": {
     "packages/tracker": {
@@ -20,6 +19,7 @@
       "release-type": "node",
       "component": "create-flarelytics",
       "package-name": "create-flarelytics",
+      "initial-version": "0.1.0",
       "extra-files": [
         {
           "type": "json",
@@ -40,5 +40,10 @@
         }
       ]
     }
-  }
+  },
+  "plugins": [
+    {
+      "type": "node-workspace"
+    }
+  ]
 }

@@ -48,7 +48,8 @@ dataset = "flarelytics_custom_v1"
 
 # KV: site claims, pending verifications and cached config.
 # Create it with `npx wrangler kv namespace create SITE_CONFIG`, then paste the
-# returned id below (setup.sh does both steps for you).
+# returned id below. setup.sh (create-flarelytics) creates it and writes its own
+# wrangler.toml instead.
 [[kv_namespaces]]
 binding = "SITE_CONFIG"
 id = "your-kv-namespace-id-here"
