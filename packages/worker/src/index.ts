@@ -28,7 +28,7 @@ import { timingSafeEqual } from './auth/crypto';
 import type { Env } from './env';
 import { corsHeaders, dataCorsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
-import { bareHostname } from './hostname';
+import { bareHostname, isSqlSafeHostname } from './hostname';
 // Named import: esbuild then bundles only the version string, not the
 // whole manifest.
 import { version as VERSION } from '../package.json';
@@ -37,7 +37,7 @@ import { handleTrack, isBot, RESERVED_EVENTS } from './track';
 import { handleAdminSites } from './admin';
 import { handlePublicStats } from './public-stats';
 import { handleTrackerJs } from './tracker-script';
-import { QUERY_TEMPLATES, PERIOD_MAP, INVALID_PERIOD_HINT, FILTER_BLOB, parseFilters, injectFilters } from './queries/v0';
+import { QUERY_TEMPLATES, PERIOD_MAP, INVALID_PERIOD_HINT, FILTER_BLOB, parseFilters, injectFilters, fetchCFSql } from './queries/v0';
 
 // Re-exported so existing imports of these helpers from './index' keep working.
 export { parseFilters, deviceType, browserName, osName, isBot, QUERY_TEMPLATES, PERIOD_MAP };
@@ -99,7 +99,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const isV1 = url.searchParams.get('v') === '1';
   const filterClauses = parseFilters(url);
 
-  // v1 path — Phase 0.5 Distribution Loop view. Reuses the same auth + site/period
+  // v1 path — Kiiru pilot Distribution Loop view. Reuses the same auth + site/period
   // validators as v0 but dispatches to the v1 query registry, which reads from
   // the per-family v1 datasets and aggregates in JS.
   if (isV1) {
@@ -115,7 +115,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
     if (!siteParam) {
       return Response.json({ error: 'Missing required param: site', hint: 'Add ?site=yoursite.com to scope the query to a single site.' }, { status: 400, headers: cors });
     }
-    if (!/^[a-zA-Z0-9.\-]+$/.test(siteParam)) {
+    if (!isSqlSafeHostname(siteParam)) {
       return Response.json({ error: 'Invalid site param', hint: 'The site param must be a plain hostname.' }, { status: 400, headers: cors });
     }
     const v1Period = PERIOD_MAP[periodParam];
@@ -163,7 +163,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   }
 
   // Validate site param: only allow hostname-safe characters to prevent SQL injection
-  if (!/^[a-zA-Z0-9.\-]+$/.test(siteParam)) {
+  if (!isSqlSafeHostname(siteParam)) {
     return Response.json({ error: 'Invalid site param', hint: 'The site param must be a plain hostname, e.g. yoursite.com — no protocol, port, or path.' }, { status: 400, headers: cors });
   }
 
@@ -197,15 +197,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   const sql = injectFilters(template.sql(dataset, period, siteParam, eventNameParam, pageParam), filterClauses);
 
   try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-        body: sql.trim(),
-        signal: AbortSignal.timeout(10000),
-      },
-    );
+    const response = await fetchCFSql(sql, env);
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -227,7 +219,7 @@ async function handleQuery(request: Request, env: Env): Promise<Response> {
   }
 }
 
-function handleConfig(env: Env): Response {
+function handleConfig(): Response {
   return Response.json({
     name: 'flarelytics',
     version: VERSION,
@@ -237,7 +229,10 @@ function handleConfig(env: Env): Response {
     tracking: {
       endpoint: '/track',
       method: 'POST',
-      events: ['pageview', 'outbound', '(any custom event name)'],
+      // Built-in event types come from RESERVED_EVENTS so /config cannot drift
+      // from what /track treats as reserved.
+      events: [...RESERVED_EVENTS],
+      custom_events: 'Any other event name (not a reserved name above), sent as { "event": "name", "props": { ... } }',
       server_side: 'POST /track with X-API-Key header and "site" field in body — no Origin required',
       revenue: 'Add "value": <number> to any custom event payload to track revenue (stored in double3)',
     },
@@ -291,7 +286,7 @@ export default {
 
     if (pathname === '/track' && request.method === 'POST') return handleTrack(request, env, ctx);
     if (pathname === '/tracker.js' && request.method === 'GET') return handleTrackerJs(request);
-    if (pathname === '/config' && request.method === 'GET') return handleConfig(env);
+    if (pathname === '/config' && request.method === 'GET') return handleConfig();
     if (pathname === '/health' && request.method === 'GET') return handleHealth(env);
     if (pathname === '/public-stats' && request.method === 'GET') return handlePublicStats(request, env);
     if (pathname === '/query' && request.method === 'GET') return handleQuery(request, env);

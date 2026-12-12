@@ -1,4 +1,5 @@
 name = "flarelytics"
+account_id = "your-cf-account-id"
 main = "src/index.ts"
 compatibility_date = "2025-03-01"
 compatibility_flags = ["nodejs_compat"]
@@ -17,14 +18,14 @@ enabled = true
 # pattern = "api.yoursite.com"
 # custom_domain = true
 
-# Legacy v0 dataset — still bound, dual-emitted to during the v0 → v1 migration.
+# Legacy dataset: every event is written here. Also read by the v0 queries.
 [[analytics_engine_datasets]]
 binding = "ANALYTICS"
 dataset = "flarelytics"
 
-# v1 datasets per MIGRATION_PLAN.md §3. AE auto-creates datasets on first
-# write, so declaring bindings is enough. Phase 0 declares them but the
-# worker doesn't write to them yet — that starts in Phase 0.5 (Kiiru pilot).
+# Kiiru pilot: per-family v1 datasets. /track dual-emits to these only for
+# the sites in V1_EMIT_SITES (src/track.ts); the wider v1 migration is paused
+# (docs/archive/MIGRATION_PLAN.md). AE auto-creates datasets on first write.
 [[analytics_engine_datasets]]
 binding = "PAGEVIEW_EVENTS"
 dataset = "flarelytics_pageview_v1"
@@ -42,35 +43,15 @@ binding = "BOT_EVENTS"
 dataset = "flarelytics_bot_v1"
 
 [[analytics_engine_datasets]]
-binding = "PERFORMANCE_EVENTS"
-dataset = "flarelytics_performance_v1"
-
-[[analytics_engine_datasets]]
 binding = "CUSTOM_EVENTS"
 dataset = "flarelytics_custom_v1"
 
-# D1 — content/social/share/referrer/AI-actor dimension tables.
-# Create with: `npx wrangler d1 create flarelytics-dimensions`
-# Apply schema: `npx wrangler d1 migrations apply flarelytics-dimensions --remote`
-[[d1_databases]]
-binding = "DIMENSIONS"
-database_name = "flarelytics-dimensions"
-database_id = "your-d1-database-id-here"
-migrations_dir = "migrations"
-
-# Queues — content_id minting + post-ID resolution enrichment pipeline.
-# Create with:
-#   npx wrangler queues create flarelytics-enrich
-#   npx wrangler queues create flarelytics-enrich-dlq
-[[queues.producers]]
-binding = "ENRICH_QUEUE"
-queue = "flarelytics-enrich"
-
-# R2 — DLQ daily logs + query-comparison samples (Phase 2+).
-# Create with: `npx wrangler r2 bucket create flarelytics-archive`
-[[r2_buckets]]
-binding = "ARCHIVE"
-bucket_name = "flarelytics-archive"
+# KV: site claims, pending verifications and cached config.
+# Create it with `npx wrangler kv namespace create SITE_CONFIG`, then paste the
+# returned id below (setup.sh does both steps for you).
+[[kv_namespaces]]
+binding = "SITE_CONFIG"
+id = "your-kv-namespace-id-here"
 
 [vars]
 # Comma-separated list of allowed origins for CORS
@@ -79,7 +60,7 @@ DATASET_NAME = "flarelytics"
 # Comma-separated hostnames whose stats are public (optional)
 # PUBLIC_STATS_SITES = "flarelytics.dev"
 
-# v1 query dataset names — read by the /query?v=1 path when interpolating AE
+# Pilot query dataset names — read by the /query?v=1 path when interpolating AE
 # SQL FROM clauses. Defaults match the bindings declared above; only set these
 # if you renamed the underlying Analytics Engine datasets.
 # PV_DATASET = "flarelytics_pageview_v1"
@@ -117,29 +98,3 @@ DATASET_NAME = "flarelytics"
 #                        survive rotating QUERY_API_KEY. Changing this value
 #                        changes every visitor hash going forward (expected,
 #                        since the hash already rotates daily).
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Staging environment — used by MIGRATION_PLAN.md §9 Task B (baseline p99)
-# and Phase 1 dual-emit risk-gate measurements. Identical worker code,
-# isolated AE dataset so synthetic load never lands in production analytics.
-# Deploy: `npx wrangler deploy --env staging`
-# Tear down: `npx wrangler delete --name flarelytics-staging`
-# Run baseline: `k6 run perf/baseline-track.js`
-# ─────────────────────────────────────────────────────────────────────────────
-[env.staging]
-name = "flarelytics-staging"
-
-[[env.staging.analytics_engine_datasets]]
-binding = "ANALYTICS"
-dataset = "flarelytics_staging"
-
-[env.staging.vars]
-ALLOWED_ORIGINS = "https://staging-loadtest.flarelytics.test"
-DATASET_NAME = "flarelytics_staging"
-# Staging SSO (optional) — point at your staging identity provider + hostnames.
-# OIDC_ISSUER = "https://id-staging.yourprovider.com"
-# OIDC_CLIENT_ID = "flarelytics"
-# OIDC_REDIRECT_URI = "https://api-staging.yoursite.com/api/auth/oidc/callback"
-# DASHBOARD_URL = "https://app-staging.yoursite.com"
-# COOKIE_DOMAIN = "yoursite.com"
-# ADMIN_EMAILS = "you@yoursite.com"

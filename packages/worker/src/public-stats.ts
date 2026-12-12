@@ -9,7 +9,7 @@
 import type { Env } from './env';
 import { corsHeaders } from './cors';
 import { QUERY_TEMPLATES, PERIOD_MAP, runCFQuery } from './queries/v0';
-import { bareHostname } from './hostname';
+import { bareHostname, isSqlSafeHostname } from './hostname';
 
 interface PublicStatsResult {
   period: string;
@@ -44,7 +44,7 @@ export async function handlePublicStats(request: Request, env: Env): Promise<Res
   }
 
   // Validate hostname characters to prevent SQL injection
-  if (!/^[a-zA-Z0-9.\-]+$/.test(siteParam)) {
+  if (!isSqlSafeHostname(siteParam)) {
     return Response.json(
       { error: 'Invalid site param', hint: 'The site param must be a plain hostname, e.g. yoursite.com — no protocol, port, or path.' },
       { status: 400, headers: cors },

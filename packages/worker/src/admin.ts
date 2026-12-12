@@ -80,7 +80,7 @@ async function routeAdminSites(request: Request, env: Env): Promise<Response> {
       return Response.json({ error: 'Forbidden' }, { status: 403, headers: cors });
     }
     if (!canManage(session)) {
-      return Response.json({ error: 'Rooli ei riitä tähän toimintoon' }, { status: 403, headers: cors });
+      return Response.json({ error: 'Insufficient role for this action' }, { status: 403, headers: cors });
     }
     const body = await request.json().catch(() => ({})) as { hostname?: string; origin?: string; label?: string };
     const hostname = normalizeHostname(body.hostname || body.origin);

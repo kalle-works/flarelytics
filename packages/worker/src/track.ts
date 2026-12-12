@@ -1,7 +1,7 @@
 /**
  * POST /track ingestion: origin/API-key auth, bot filtering, payload
- * normalization, the legacy (v0) Analytics Engine write, and the Phase 0.5
- * v0→v1 dual-emit for the Kiiru pilot.
+ * normalization, the legacy (v0) Analytics Engine write, and the Kiiru pilot
+ * v0→v1 dual-emit.
  */
 import { parseReferrer } from './referrer/index';
 import { classifyUserAgent } from './classifier/index';
@@ -17,13 +17,12 @@ import type { Env } from './env';
 import { deviceType, browserName, osName } from './ua';
 import { corsHeaders } from './cors';
 import { fetchAllowedOrigins } from './allowed-origins';
-import { timingSafeEqual, hmacSha256 } from './auth/crypto';
-import { bareHostname } from './hostname';
+import { timingSafeEqual, hmacSha256, bytesToHex } from './auth/crypto';
+import { bareHostname, isSqlSafeHostname } from './hostname';
 
-// Phase 0.5 dual-emit allowlist. Hardcoded to Kiiru per MIGRATION_PLAN.md §4
-// "Phase 0.5 (Day 0 — Day 21) — Pilot validation on Kiiru only (T2A)".
-// Other sites continue writing only to v0. Phase 1 expands this to the KV
-// allowlist (§4 Phase 1).
+// Kiiru pilot: dual-emit allowlist for the v1 per-family datasets. Other sites
+// write only to the legacy dataset. The wider v1 migration is paused (see
+// docs/archive/MIGRATION_PLAN.md), so this stays a hardcoded list.
 const V1_EMIT_SITES = new Set(['kiiru.fi']);
 
 // Reject /track bodies larger than this before parsing — checked against
@@ -45,7 +44,7 @@ export interface TrackPayload {
   utm_source?: string;
   utm_medium?: string;
   utm_campaign?: string;
-  /** Tracker-resolved canonical URL (Phase 0.5 opt-in via data-emit-canonical) */
+  /** Tracker-resolved canonical URL (Kiiru pilot, opt-in via data-emit-canonical) */
   canonical_url?: string;
   /** Revenue / conversion value — stored in double3, used by revenue-by-event query */
   value?: number;
@@ -97,9 +96,7 @@ export async function visitorHash(env: Pick<Env, 'VISITOR_SALT' | 'QUERY_API_KEY
   const salt = env.VISITOR_SALT ?? env.QUERY_API_KEY ?? '';
   const date = new Date().toISOString().slice(0, 10);
   const mac = await hmacSha256(salt, `${ip}:${ua}:${site}:${date}`);
-  return Array.from(mac.slice(0, 8))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return bytesToHex(mac.slice(0, 8));
 }
 
 // Fields of either payload shape that must be strings when present (null counts
@@ -167,7 +164,7 @@ function resolveSite(origin: string | null, bodySite: unknown): string {
     try { return bareHostname(new URL(origin).hostname); } catch { return origin; }
   }
   const site = typeof bodySite === 'string' ? bareHostname(bodySite.trim()) : '';
-  return /^[a-zA-Z0-9.\-]+$/.test(site) ? site : '';
+  return isSqlSafeHostname(site) ? site : '';
 }
 
 const MISSING_SITE_HINT = 'Server-side tracking needs a "site" field with a plain hostname, e.g. { "site": "yoursite.com" }.';
@@ -448,13 +445,11 @@ export async function handleTrack(request: Request, env: Env, ctx: ExecutionCont
     console.log(`[track] legacy write failed: ${err}`);
   }
 
-  // Phase 0.5 dual-emit (Kiiru only). Per MIGRATION_PLAN §4 Phase 1 risk gate,
-  // v1 emit runs in ctx.waitUntil so the response ships back before the
-  // canonical hash + AE writes complete. Client p99 sees only the legacy-write
-  // path, which preserves the §9 Task B baseline (~18 ms p99). The v1 emit
-  // block stays best-effort and is wrapped in try/catch so any failure logs
-  // and drops without surfacing — AE rows are always recoverable from the
-  // legacy write during migration.
+  // Kiiru pilot dual-emit. The v1 emit runs in ctx.waitUntil so the response
+  // ships back before the canonical hash + AE writes complete; the client only
+  // waits for the legacy write. The block is best-effort and wrapped in
+  // try/catch so any failure logs and drops without surfacing. The legacy
+  // write is the source of truth.
   if (V1_EMIT_SITES.has(site)) {
     const canonicalRaw = (raw as TrackPayload).canonical_url;
     ctx.waitUntil((async () => {
