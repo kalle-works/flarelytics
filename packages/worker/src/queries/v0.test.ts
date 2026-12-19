@@ -94,7 +94,7 @@ describe('QUERY_TEMPLATES (table-driven)', () => {
 });
 
 describe('FILTER_BLOB maps every filter key to its documented Analytics Engine blob', () => {
-  it('matches the schema documented in CLAUDE.md exactly', () => {
+  it('matches the schema documented in .claude/rules/events-and-schema.md exactly', () => {
     expect(FILTER_BLOB).toEqual({
       country: 'blob3',
       referrer: 'blob2',

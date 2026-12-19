@@ -75,7 +75,7 @@ Dependabot opens weekly dependency updates; review them like any other PR.
 - TypeScript everywhere. Code, comments, log lines and error messages are in English.
 - The tracker has no runtime dependencies and stays under 2KB gzipped.
 - Worker queries are Analytics Engine SQL. Every query must filter on `blob10` (the site). Test them with `wrangler dev`.
-- Documentation is direct and code-first. If you change a query, a period, an endpoint or a setup step, update the README, the landing docs and `CLAUDE.md` in the same PR. A test in `packages/landing` fails when the documented query names or periods drift from the worker.
+- Documentation is direct and code-first. If you change a query, a period, an endpoint or a setup step, update the README, the landing docs and `CLAUDE.md` or the topic file in `.claude/rules/` that holds the detail (indexed at the end of `CLAUDE.md`) in the same PR. A test in `packages/landing` fails when the documented query names or periods drift from the worker.
 - The dashboard is vanilla TypeScript inside Astro, with no UI framework. Follow `DESIGN.md` for anything visual.
 
 ## Reporting bugs
