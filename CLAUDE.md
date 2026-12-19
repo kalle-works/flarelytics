@@ -38,6 +38,18 @@ packages/
 - Bot filtering built-in
 - Tracker skips sending on `localhost`/`127.0.0.1`/`[::1]`/`file:` by default (`data-allow-localhost` opts in), so local dev doesn't send test traffic into production
 
+## Security invariants
+
+Tenant isolation: every route that reads or changes a site's data must keep this.
+
+- **Authorization:** `/query` normalizes `?site=` once to the bare host and
+  needs it both in the active org's site list and in `site_owner:<bare host>`
+  for that org. `GET /admin/sites` and `/api/auth/me` list only sites that pass
+  the same check. `ADMIN_EMAILS` bypasses any site, but only for an email the
+  provider marks `email_verified: true`. `/admin/sites` mutations need the
+  owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
+  IDOR-checked against the signed session's org list.
+
 ## Development
 
 ```bash
@@ -120,5 +132,5 @@ Subsystem detail is in `.claude/rules/`. A file loads by itself when you touch f
 | Event types, Analytics Engine fields (`blob1`..`double3`), the `blob10` site filter, multi-site support | `.claude/rules/events-and-schema.md` |
 | Query names by category, query filters, server-side tracking, periods | `.claude/rules/queries.md` |
 | Kiiru pilot: paused v1 migration, dual-emit datasets, `v=1` query surface, loop view | `.claude/rules/v1-pilot-queries.md` |
-| SSO sessions and cookies, same-origin dashboard mode, DNS-verified site ownership, authorization, roles, article prefix, API-key sessions, `?worker=` override, auth config, backfill and `www.` migration | `.claude/rules/multi-org-sso.md` |
+| SSO sessions and cookies, same-origin dashboard mode, DNS-verified site ownership, roles, article prefix, API-key sessions, `?worker=` override, auth config, backfill and `www.` migration | `.claude/rules/multi-org-sso.md` |
 | Custom domains on deploy, dashboard as worker assets, `PUBLIC_API_BASE`, worker `wrangler.toml` and secrets | `.claude/rules/deployment.md` |

@@ -53,13 +53,6 @@ Modeled on helpparibotti's multi-org auth.
   when the owner removes the site). Only bare keys and bare list entries grant anything. `www.`
   keys written by older releases are inert. This is the authz layer above AE:
   `blob10` is unchanged and `org_id` is never written to Analytics Engine.
-- **Authorization:** `/query` normalizes `?site=` once to the bare host and
-  needs it both in the active org's site list and in `site_owner:<bare host>`
-  for that org. `GET /admin/sites` and `/api/auth/me` list only sites that pass
-  the same check. `ADMIN_EMAILS` bypasses any site, but only for an email the
-  provider marks `email_verified: true`. `/admin/sites` mutations need the
-  owner/admin role and a same-origin request (CSRF guard). `/switch-org` is
-  IDOR-checked against the signed session's org list.
 - **Roles:** `owner`/`admin` manage sites; `member` is read-only.
 - **Article prefix:** `top-pages-stories` takes `?prefix=` (e.g. `/a/`;
   `^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/$`, max 64); without it the site's
