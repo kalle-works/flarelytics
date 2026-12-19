@@ -40,7 +40,11 @@ packages/
 
 ## Security invariants
 
-Tenant isolation: every route that reads or changes a site's data must keep this.
+Tenant isolation. Every Analytics Engine query filters on the site: `blob10` in
+the legacy dataset, `blob2` in the v1 pilot datasets. An org may only add a
+hostname it proves it controls (DNS). Session-authenticated routes keep the
+authorization rule below; `/public-stats` (its site allowlist) and `/track`
+(origin check or API key) have their own access checks.
 
 - **Authorization:** `/query` normalizes `?site=` once to the bare host and
   needs it both in the active org's site list and in `site_owner:<bare host>`
@@ -80,7 +84,7 @@ PUBLIC_API_BASE=https://api.example.com npm run build   # bound to one worker; r
 npx wrangler pages deploy dist --project-name <name>    # CI: deploy-dashboard.yml
 ```
 
-Before you deploy or edit a `wrangler.toml`, read `.claude/rules/deployment.md`: a deploy detaches every custom domain that is not listed as a route.
+Before you deploy or edit a `wrangler.toml`, read `.claude/rules/deployment.md`: a deploy detaches every custom domain that is not listed as a route. Before rolling out SSO on a deployment with existing sites, read the backfill and `www.` migration notes in `.claude/rules/multi-org-sso.md`.
 
 ## Design System
 
@@ -124,7 +128,7 @@ Key routing rules:
 
 ## Topic index
 
-Subsystem detail is in `.claude/rules/`. A file loads by itself when you touch files in its `paths`; read it yourself when a question concerns the topic and you have not opened its files. Record a new decision in the topic's file, not in CLAUDE.md.
+Subsystem detail is in `.claude/rules/`. A file loads by itself when you touch files in its `paths`; read it yourself when a question concerns the topic and you have not opened its files. Record a new decision in the topic's file; only a rule that any change can break (security, privacy, deploy, data) goes in CLAUDE.md.
 
 | Topic | File |
 |---|---|

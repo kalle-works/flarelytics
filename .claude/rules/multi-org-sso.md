@@ -2,6 +2,11 @@
 paths:
   - "packages/worker/src/auth/**"
   - "packages/worker/src/admin.ts"
+  - "packages/worker/src/index.ts"
+  - "packages/worker/src/env.ts"
+  - "packages/worker/wrangler.toml*"
+  - "packages/dashboard/src/pages/*.astro"
+  - "packages/dashboard/astro.config.mjs"
   - "packages/worker/src/allowed-origins.ts"
   - "packages/worker/src/article-prefix.ts"
   - "packages/worker/src/hostname.ts"
