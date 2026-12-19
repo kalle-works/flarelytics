@@ -1,6 +1,6 @@
 {
   "name": "@flarelytics/tracker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Privacy-first analytics tracker for Flarelytics. Under 2KB gzipped.",
   "main": "dist/tracker.js",
   "module": "dist/tracker.mjs",
