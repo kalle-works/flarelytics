@@ -1,6 +1,6 @@
 {
   "name": "create-flarelytics",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Deploy self-hosted Flarelytics privacy-first analytics to your Cloudflare account",
   "type": "module",
   "bin": {
@@ -22,8 +22,8 @@
   "devDependencies": {
     "@clack/prompts": "^1.9.0",
     "@flarelytics/dashboard": "*",
-    "@flarelytics/tracker": "*",
-    "@flarelytics/worker": "*",
+    "@flarelytics/tracker": "0.2.1",
+    "@flarelytics/worker": "0.3.0",
     "@types/node": "^25.9.13",
     "esbuild": "^0.28.2",
     "picocolors": "^1.1.1",
