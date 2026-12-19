@@ -42,11 +42,11 @@ function periodsIn(text: string): string[] {
 const apiPage = read('packages/landing/src/pages/docs/api.astro');
 const playground = read('packages/landing/src/pages/docs/playground.astro');
 const readme = read('README.md');
-const claudeMd = read('CLAUDE.md');
+const queryRules = read('.claude/rules/queries.md');
 const skillQueries = read('.claude/skills/flarelytics/references/queries.md');
 
 const readmeQueries = readme.split('#### Available queries')[1]?.split('#### Example')[0] ?? '';
-const claudePeriods = claudeMd.match(/^Periods: .*$/m)?.[0] ?? '';
+const queryRulesPeriods = queryRules.match(/^Periods: .*$/m)?.[0] ?? '';
 const readmePeriods = readme.match(/^\*\*Periods:\*\* .*$/m)?.[0] ?? '';
 const skillPeriods = skillQueries.match(/^\*\*Periods:\*\* .*$/m)?.[0] ?? '';
 const apiPeriods = apiPage.match(/param-name">period<.*?<td>([^<]*)<\/td><td>Time window/)?.[1] ?? '';
@@ -55,7 +55,7 @@ const playgroundPeriods = [...playground.matchAll(/<option value="(\d+d)"/g)].ma
 const documented: Record<string, string[]> = {
   'landing api.astro': [...apiPage.matchAll(/\bname: '([a-z-]+)'/g)].map((m) => m[1]),
   'landing playground.astro': [...playground.matchAll(/\bname: '([a-z-]+)'/g)].map((m) => m[1]),
-  'CLAUDE.md': namesFromCategoryLines(claudeMd, '## Available Queries', ['Query filters', 'Server-side tracking']),
+  'rules queries.md': namesFromCategoryLines(queryRules, '## Available Queries', ['Query filters', 'Server-side tracking']),
   'README.md': namesFromTableRows(readmeQueries),
   'skill queries.md': namesFromTableRows(skillQueries.split('## Event Types')[0]),
 };
@@ -63,7 +63,7 @@ const documented: Record<string, string[]> = {
 const periodsDocs: Record<string, string[]> = {
   'landing api.astro': periodsIn(apiPeriods),
   'landing playground.astro': [...playgroundPeriods].sort(),
-  'CLAUDE.md': periodsIn(claudePeriods),
+  'rules queries.md': periodsIn(queryRulesPeriods),
   'README.md': periodsIn(readmePeriods),
   'skill queries.md': periodsIn(skillPeriods),
 };
@@ -95,7 +95,7 @@ describe('documented periods match the worker', () => {
 
 describe('documented query counts match the worker', () => {
   const sources: Record<string, string> = {
-    'CLAUDE.md': claudeMd,
+    'rules queries.md': queryRules,
     'ROADMAP.md': read('ROADMAP.md'),
     'skill SKILL.md': read('.claude/skills/flarelytics/SKILL.md'),
     'skill queries.md': skillQueries,
