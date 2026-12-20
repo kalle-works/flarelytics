@@ -89,7 +89,7 @@ describe('queryAnalytics', () => {
   it('scopes the query to the site', async () => {
     // The bug this guards: without `site` the worker answers
     // 400 "Missing required param: site" and the whole report reads zero.
-    const calls = stubFetch({ ok: true, body: { data: [{ views: 5 }] } });
+    const calls = stubFetch({ ok: true, body: { data: [{ date: '2026-12-19', views: 5 }] } });
 
     const out = await queryAnalytics(env(), 'daily-views', '7d');
 
@@ -686,5 +686,106 @@ describe('admin auth and recipient handling', () => {
 
     errorSpy.mockRestore();
     logSpy.mockRestore();
+  });
+});
+
+
+describe('weekly report upstream contract and incident recovery', () => {
+  it('uses the configured canonical host, tolerates a trailing slash and never follows a redirect with the API key', async () => {
+    const fetch = vi.fn(async () => Response.json({ data: [{ date: '2026-12-19', views: '5' }] }));
+    vi.stubGlobal('fetch', fetch);
+    const out = await queryAnalytics(env({
+      ANALYTICS_WORKER_URL: 'https://analytics.flarelytics.dev/',
+      SITE_URL: 'https://www.mailtoolfinder.com/',
+    }), 'daily-views', '30d');
+    expect(out.failed).toBe(false);
+    expect(fetch).toHaveBeenCalledWith(
+      'https://analytics.flarelytics.dev/query?q=daily-views&period=30d&site=mailtoolfinder.com',
+      expect.objectContaining({ redirect: 'error', headers: { 'X-API-Key': 'k' } }),
+    );
+  });
+
+  it.each([401, 403, 404, 429, 502])('identifies HTTP %i without reporting an empty success', async (status) => {
+    stubFetch({ ok: false, status, body: { error: 'upstream error', hint: 'check config' } });
+    expect(await queryAnalytics(env(), 'daily-views', '30d')).toMatchObject({
+      failed: true, rows: [], failure: { query: 'daily-views', period: '30d', reason: 'http', status },
+    });
+  });
+
+  it.each([
+    {}, { success: false, data: [] }, { error: 'Unauthorized', data: [] },
+    { data: {} }, { data: [null] }, { data: [{ date: '2026-12-19' }] },
+    { data: [{ date: '2026-12-19', views: 'not-a-number' }] },
+  ])('does not silently turn an invalid successful response into zero: %j', async (body) => {
+    stubFetch({ ok: true, body });
+    expect(await queryAnalytics(env(), 'daily-views')).toMatchObject({
+      failed: true, failure: { reason: 'invalid-response', status: 200 },
+    });
+  });
+
+  it('rejects a 200 HTML response from an incorrect route', async () => {
+    vi.stubGlobal('fetch', async () => new Response('<html>Not found</html>', { status: 200 }));
+    expect(await queryAnalytics(env(), 'daily-views')).toMatchObject({
+      failed: true, failure: { reason: 'invalid-response' },
+    });
+  });
+
+  it('rejects missing credentials before making an upstream request', async () => {
+    const calls = stubFetch({ ok: true, body: { data: [] } });
+    expect(await queryAnalytics(env({ ANALYTICS_API_KEY: '' }), 'daily-views')).toMatchObject({
+      failed: true, failure: { reason: 'configuration' },
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('does not mark a failed analytics report as sent, and can send once after recovery', async () => {
+    const kv = createFakeKV({ 'reader@example.com': 'x' });
+    const e = env({ REPORT_RECIPIENTS: kv });
+    const event = fakeScheduledEvent(Date.parse('2026-12-20T08:00:00Z'));
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls.push(String(url));
+      return Response.json({ error: 'Unavailable' }, { status: 404 });
+    });
+    await expect(worker.scheduled(event, e, fakeCtx)).rejects.toThrow('analytics queries failed');
+    expect(calls).toHaveLength(8);
+    expect(calls.every((url) => new URL(url).pathname === '/query')).toBe(true);
+    expect(await kv.get('sent:weekly:2026-W51')).toBeNull();
+    const recovered = stubAllOk();
+    await worker.scheduled(event, e, fakeCtx);
+    await worker.scheduled(event, e, fakeCtx);
+    expect(recovered.filter((url) => url.includes('/v1/emails'))).toHaveLength(1);
+    expect(await kv.get('sent:weekly:2026-W51')).not.toBeNull();
+  });
+
+  it('provides an authenticated no-mail diagnostic, with a failing HTTP status on degraded data', async () => {
+    const calls = stubFetch({ ok: false, status: 401, body: { error: 'Unauthorized' } });
+    const e = env();
+    const url = 'https://reports.example.dev/diagnostics';
+    expect((await worker.fetch(new Request(url), e)).status).toBe(401);
+    expect(calls).toHaveLength(0);
+    const r = await worker.fetch(new Request(url, { headers: { 'X-API-Key': 'k' } }), e);
+    expect(r.status).toBe(503);
+    expect(await r.json()).toMatchObject({ ok: false, failedQueries: expect.arrayContaining([
+      { query: 'daily-views', period: '30d', reason: 'http', status: 401 },
+    ]) });
+    expect(calls).toHaveLength(8);
+    expect(calls.every((url) => new URL(url).pathname === '/query')).toBe(true);
+    const healthy = stubAllOk();
+    const ok = await worker.fetch(new Request(url, { headers: { 'X-API-Key': 'k' } }), e);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ ok: true, failedQueries: [] });
+    expect(healthy).toHaveLength(8);
+  });
+
+  it('does not send a manual test report or return success when analytics are unavailable', async () => {
+    const calls = stubFetch({ ok: false, status: 502 });
+    const r = await worker.fetch(new Request('https://reports.example.dev/test', {
+      method: 'POST', headers: { 'X-API-Key': 'k', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'reader@example.com' }),
+    }), env());
+    expect(r.status).toBe(503);
+    expect(await r.json()).toMatchObject({ ok: false });
+    expect(calls.every((url) => new URL(url).pathname === '/query')).toBe(true);
   });
 });

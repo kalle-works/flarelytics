@@ -9,6 +9,7 @@
  *   DELETE /recipients   — Remove recipient (API key auth)
  *   GET  /recipients    — List recipients (API key auth)
  *   POST /test          — Send test report now (API key auth)
+ *   GET  /diagnostics   — Check analytics queries without sending mail (API key auth)
  *   GET  /health        — Health check
  *
  * Cron: runs weekly (configured in wrangler.toml)
@@ -46,7 +47,9 @@ export function siteHost(env: Env): string {
   const raw = (env.SITE_URL || '').trim();
   if (!raw) return '';
   try {
-    return new URL(raw.includes('://') ? raw : `https://${raw}`).hostname;
+    const url = new URL(raw.includes('://') ? raw : `https://${raw}`);
+    if (!['http:', 'https:'].includes(url.protocol)) return '';
+    return url.hostname.replace(/^(www\.)+/, '');
   } catch {
     return '';
   }
@@ -56,41 +59,92 @@ export function siteHost(env: Env): string {
 // report must not confuse them: an empty week and a broken query both render
 // as "0 views", and a report that quietly says zero when it could not read
 // anything is worse than no report — it actively signals "nothing to see".
-interface QueryOutcome {
-  rows: AnalyticsRow[];
-  failed: boolean;
+type QueryFailure = {
+  query: string;
+  period: string;
+  reason: 'configuration' | 'http' | 'invalid-response' | 'request';
+  status?: number;
+};
+
+type QueryOutcome = { rows: AnalyticsRow[]; failed: false } |
+  { rows: []; failed: true; failure: QueryFailure };
+
+// Keep the report's query list and expected response fields together. The
+// Analytics Engine encodes some numeric columns as strings; both are valid.
+const REPORT_QUERIES = [
+  { query: 'top-pages', period: '7d', strings: ['path'], numbers: ['views'] },
+  { query: 'referrers', period: '7d', strings: ['referrer'], numbers: ['visits'] },
+  { query: 'countries', period: '7d', strings: ['country'], numbers: ['views'] },
+  { query: 'custom-events', period: '7d', strings: ['event', 'properties'], numbers: ['count'] },
+  { query: 'daily-views', period: '30d', strings: ['date'], numbers: ['views'] },
+  { query: 'daily-unique-visitors', period: '30d', strings: ['date'], numbers: ['unique_visitors'] },
+  { query: 'bot-hits', period: '7d', strings: ['user_agent'], numbers: ['hits'] },
+  { query: 'bot-hits-total', period: '7d', strings: [], numbers: ['total_bot_hits'] },
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-// Fetch analytics data from the Flarelytics worker
+function validRows(value: unknown, query: string): value is AnalyticsRow[] {
+  const spec = REPORT_QUERIES.find((q) => q.query === query);
+  return Array.isArray(value) && value.every((row) => {
+    if (!isRecord(row)) return false;
+    if (!spec) return false;
+    return spec.strings.every((field) => typeof row[field] === 'string' &&
+      (field !== 'date' || /^\d{4}-\d{2}-\d{2}$/.test(row[field] as string))) &&
+      spec.numbers.every((field) => {
+        const n = row[field];
+        return (typeof n === 'number' || (typeof n === 'string' && n.trim() !== '')) &&
+          Number.isFinite(Number(n)) && Number(n) >= 0;
+      });
+  });
+}
+
+// Fetch analytics data from the Flarelytics worker. Never follow a redirect
+// carrying the query API key, or mistake a successful HTML/error response for
+// an empty week. Keep failure logs free of credentials and response bodies.
 export async function queryAnalytics(
   env: Env,
   queryName: string,
   period = '7d',
 ): Promise<QueryOutcome> {
   const site = siteHost(env);
-  if (!site) {
-    console.error('[report] SITE_URL is unset or unparseable; cannot scope the query');
-    return { rows: [], failed: true };
-  }
-  const url =
-    `${env.ANALYTICS_WORKER_URL}/query?q=${queryName}` +
-    `&period=${period}&site=${encodeURIComponent(site)}`;
+  const fail = (reason: QueryFailure['reason'], status?: number): QueryOutcome => {
+    const failure: QueryFailure = { query: queryName, period, reason, ...(status === undefined ? {} : { status }) };
+    console.error('[report] analytics query failed', { site, ...failure });
+    return { rows: [], failed: true, failure };
+  };
+  let url: URL;
   try {
-    const res = await fetch(url, {
+    if (!site || !env.ANALYTICS_API_KEY?.trim()) return fail('configuration');
+    url = new URL(env.ANALYTICS_WORKER_URL);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+        url.username || url.password || url.search || url.hash) return fail('configuration');
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/query`;
+    url.search = new URLSearchParams({ q: queryName, period, site }).toString();
+  } catch {
+    return fail('configuration');
+  }
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
       headers: { 'X-API-Key': env.ANALYTICS_API_KEY },
-      signal: AbortSignal.timeout(10000),
+      redirect: 'error',
+      // The analytics worker's own upstream SQL timeout is 10s.
+      signal: AbortSignal.timeout(15000),
     });
-    if (!res.ok) {
-      console.error(
-        `[report] query ${queryName} (${period}) failed: HTTP ${res.status} ${await res.text()}`,
-      );
-      return { rows: [], failed: true };
-    }
-    const data = (await res.json()) as { data?: AnalyticsRow[] } | AnalyticsRow[];
-    return { rows: Array.isArray(data) ? data : data.data || [], failed: false };
-  } catch (err) {
-    console.error(`[report] query ${queryName} (${period}) threw:`, err);
-    return { rows: [], failed: true };
+  } catch {
+    return fail('request');
+  }
+  if (!res.ok) return fail('http', res.status);
+  try {
+    const data: unknown = await res.json();
+    const rows = Array.isArray(data) ? data : isRecord(data) && !('error' in data) && data.success !== false ? data.data : undefined;
+    return validRows(rows, queryName) ? { rows, failed: false } : fail('invalid-response', res.status);
+  } catch {
+    return fail('invalid-response', res.status);
   }
 }
 
@@ -196,23 +250,10 @@ const MIN_SAMPLE_FOR_ANOMALY = 50;
 export async function generateReport(
   env: Env,
   now: Date = new Date(),
-): Promise<{ subject: string; html: string; text: string }> {
-  // Fetch current and previous period data
-  const outcomes = await Promise.all([
-    queryAnalytics(env, 'top-pages', '7d'),
-    queryAnalytics(env, 'referrers', '7d'),
-    queryAnalytics(env, 'countries', '7d'),
-    queryAnalytics(env, 'custom-events', '7d'),
-    queryAnalytics(env, 'daily-views', '30d'),
-    queryAnalytics(env, 'daily-unique-visitors', '30d'),
-    queryAnalytics(env, 'bot-hits', '7d'),
-    queryAnalytics(env, 'bot-hits-total', '7d'),
-  ]);
-
-  // A failed query yields no rows, which would sum to a fabricated zero. The
-  // banner flags any failure; each KPI tile hides only the numbers that came
-  // from its own failed query.
-  const queriesFailed = outcomes.some((o) => o.failed);
+): Promise<{ subject: string; html: string; text: string; failedQueries: QueryFailure[] }> {
+  const outcomes = await Promise.all(REPORT_QUERIES.map(({ query, period }) => queryAnalytics(env, query, period)));
+  const failedQueries = outcomes.flatMap((outcome) => outcome.failed ? [outcome.failure] : []);
+  const queriesFailed = failedQueries.length > 0;
   const eventsFailed = outcomes[3].failed;
   const viewsFailed = outcomes[4].failed;
   const visitorsFailed = outcomes[5].failed;
@@ -469,7 +510,7 @@ ${queriesFailed ? `
   textLines.push(`Sent by Flarelytics (https://flarelytics.dev)${siteUrl ? ` — ${siteUrl}` : ''}`);
   const text = textLines.join('\n');
 
-  return { subject, html, text };
+  return { subject, html, text, failedQueries };
 }
 
 // Send email via HTTP API (Euromail, Resend, SendGrid, etc.). `index` is a
@@ -618,7 +659,13 @@ export default {
 
     let sentAny = false;
     try {
-      const { subject, html, text } = await generateReport(env, now);
+      const { subject, html, text, failedQueries } = await generateReport(env, now);
+      // An unavailable digest is not a successful reporting period. Do not
+      // send it or write the sent marker; the failed invocation is observable
+      // and the same period can safely be retried after the upstream is fixed.
+      if (failedQueries.length > 0) {
+        throw new Error(`analytics queries failed: ${failedQueries.map((f) => `${f.query}:${f.reason}${f.status ? `:${f.status}` : ''}`).join(', ')}`);
+      }
 
       let sent = 0;
       let failed = 0;
@@ -672,6 +719,15 @@ export default {
       return new Response('Unauthorized', { status: 401 });
     }
 
+    // Authenticated, read-only smoke check of the actual reporting contract.
+    if (pathname === '/diagnostics' && request.method === 'GET') {
+      const { failedQueries } = await generateReport(env);
+      return Response.json({ ok: failedQueries.length === 0, site: siteHost(env), failedQueries }, {
+        status: failedQueries.length === 0 ? 200 : 503,
+        headers: { 'Cache-Control': 'no-store' },
+      });
+    }
+
     // List recipients
     if (pathname === '/recipients' && request.method === 'GET') {
       const recipients = await getRecipients(env);
@@ -707,7 +763,10 @@ export default {
       const email = body.email;
       if (!isValidEmail(email)) return invalidEmailResponse();
 
-      const { subject, html, text } = await generateReport(env);
+      const { subject, html, text, failedQueries } = await generateReport(env);
+      if (failedQueries.length > 0) {
+        return Response.json({ ok: false, failedQueries }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+      }
       const ok = await sendEmail(env, email, subject, html, text);
       return Response.json({ ok, subject, sentTo: email });
     }

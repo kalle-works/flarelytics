@@ -22,7 +22,9 @@ binding = "REPORT_RECIPIENTS"
 id = "your-kv-namespace-id"
 
 [vars]
-# URL of your deployed Flarelytics analytics worker
+# URL of your deployed Flarelytics analytics worker. Use its active custom
+# domain if workers.dev is disabled, not an old workers.dev URL. After deploy,
+# call authenticated GET /diagnostics (no email sent) to verify all 8 queries.
 ANALYTICS_WORKER_URL = "https://your-analytics-worker.workers.dev"
 
 # Your site name (shown in email subject and header)
